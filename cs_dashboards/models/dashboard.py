@@ -80,8 +80,11 @@ class CsDashboard(models.AbstractModel):
 
     @api.model
     def _counts_by_project(self, model, domain):
-        """Return {project_id: count} for a domain, grouped by project."""
+        """Return {project_id: count} for a domain, grouped by project.
+        Empty for a model the user has no access to."""
         out = {}
+        if not self.env[model].has_access("read"):
+            return out
         for grp in self.env[model].read_group(domain, ["project_id"],
                                                ["project_id"]):
             if grp.get("project_id"):
@@ -93,8 +96,10 @@ class CsDashboard(models.AbstractModel):
         """Return ({pid: pending}, {pid: overdue}) for scheduled activities on
         the project's construction records — the 'needs a human' signal."""
         today = fields.Date.to_string(fields.Date.context_today(self))
+        models = [m for m in self._CONSTRUCTION_MODELS
+                  if self.env[m].has_access("read")]
         acts = self.env["mail.activity"].search_read(
-            [("res_model", "in", self._CONSTRUCTION_MODELS)],
+            [("res_model", "in", models)],
             ["res_model", "res_id", "date_deadline"])
         by_model = {}
         for a in acts:
@@ -206,6 +211,8 @@ class CsDashboard(models.AbstractModel):
 
         proj_ids = set()
         for model in self._CONSTRUCTION_MODELS:
+            if not self.env[model].has_access("read"):
+                continue
             for grp in self.env[model].read_group([], ["project_id"],
                                                   ["project_id"]):
                 if grp.get("project_id"):
@@ -228,13 +235,20 @@ class CsDashboard(models.AbstractModel):
             ("order_id.state", "in", ("sale", "done")),
         ])
         proj_ids |= set(gen_lines.mapped("project_id").ids)
-        projects = self.env["project.project"].browse(sorted(proj_ids))
+        # QA R3-M1 / P-1: the ids above come from sudo searches and from
+        # per-model read_group (a PM / Admin / Safety Lead can see records on
+        # projects they cannot open). Keep only projects the user can read, so
+        # the dashboard neither crashes nor shows their name, customer or
+        # progress.
+        projects = self.env["project.project"].browse(
+            sorted(proj_ids))._filtered_access("read")
         # Drop completed / cancelled jobs from the active dashboard: a folded
         # stage (Done, Cancelled) or a "Complete" status update takes a project
         # off the board. They remain fully accessible under Projects.
         projects = projects.filtered(
             lambda p: p.active and not p.is_template
-            and not p.stage_id.fold
+            # sudo: stage_id needs the 'Project stages' group
+            and not p.sudo().stage_id.fold
             and p.last_update_status != "done").sorted(
             key=lambda p: (p.cs_code or "", p.name or ""))
 
