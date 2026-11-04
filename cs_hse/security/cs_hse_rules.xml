@@ -24,4 +24,54 @@
         <field name="groups" eval="[(4, ref('cs_core.group_cs_pm')), (4, ref('cs_core.group_cs_safety')), (4, ref('cs_core.group_cs_admin'))]"/>
         <field name="domain_force">[(1, '=', 1)]</field>
     </record>
+    <!-- QA R2-M2: project privacy for incidents, risks, work permits, equipment inspections (field roles need to follow
+         a private project, like RFIs and daily logs). -->
+    <record id="rule_cs_incident_member" model="ir.rule">
+        <field name="name">Incident: project members</field>
+        <field name="model_id" ref="model_cs_incident"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_field'))]"/>
+        <field name="domain_force">['|', ('project_id.privacy_visibility', 'in', ['employees', 'portal']), ('project_id.message_partner_ids', 'in', [user.partner_id.id])]</field>
+    </record>
+    <record id="rule_cs_incident_manager" model="ir.rule">
+        <field name="name">Incident: managers all</field>
+        <field name="model_id" ref="model_cs_incident"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_pm')), (4, ref('cs_core.group_cs_safety')), (4, ref('cs_core.group_cs_admin'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
+    <record id="rule_cs_risk_member" model="ir.rule">
+        <field name="name">Risk: project members</field>
+        <field name="model_id" ref="model_cs_risk"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_field'))]"/>
+        <field name="domain_force">['|', ('project_id.privacy_visibility', 'in', ['employees', 'portal']), ('project_id.message_partner_ids', 'in', [user.partner_id.id])]</field>
+    </record>
+    <record id="rule_cs_risk_manager" model="ir.rule">
+        <field name="name">Risk: managers all</field>
+        <field name="model_id" ref="model_cs_risk"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_pm')), (4, ref('cs_core.group_cs_safety')), (4, ref('cs_core.group_cs_admin'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
+    <record id="rule_cs_work_permit_member" model="ir.rule">
+        <field name="name">Work permit: project members</field>
+        <field name="model_id" ref="model_cs_work_permit"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_field'))]"/>
+        <field name="domain_force">['|', ('project_id.privacy_visibility', 'in', ['employees', 'portal']), ('project_id.message_partner_ids', 'in', [user.partner_id.id])]</field>
+    </record>
+    <record id="rule_cs_work_permit_manager" model="ir.rule">
+        <field name="name">Work permit: managers all</field>
+        <field name="model_id" ref="model_cs_work_permit"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_pm')), (4, ref('cs_core.group_cs_safety')), (4, ref('cs_core.group_cs_admin'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
+    <record id="rule_cs_equipment_inspection_member" model="ir.rule">
+        <field name="name">Equipment inspection: project members</field>
+        <field name="model_id" ref="model_cs_equipment_inspection"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_field'))]"/>
+        <field name="domain_force">['|', ('project_id.privacy_visibility', 'in', ['employees', 'portal']), ('project_id.message_partner_ids', 'in', [user.partner_id.id])]</field>
+    </record>
+    <record id="rule_cs_equipment_inspection_manager" model="ir.rule">
+        <field name="name">Equipment inspection: managers all</field>
+        <field name="model_id" ref="model_cs_equipment_inspection"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_pm')), (4, ref('cs_core.group_cs_safety')), (4, ref('cs_core.group_cs_admin'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
 </odoo>

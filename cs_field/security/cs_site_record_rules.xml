@@ -132,4 +132,18 @@
         <field name="groups" eval="[(4, ref('cs_core.group_cs_pm')), (4, ref('cs_core.group_cs_admin'))]"/>
         <field name="domain_force">[(1, '=', 1)]</field>
     </record>
+    <!-- QA R2-M2: project privacy for site instructions (field roles need to follow
+         a private project, like RFIs and daily logs). -->
+    <record id="rule_cs_site_instruction_member" model="ir.rule">
+        <field name="name">cs.site.instruction: project members</field>
+        <field name="model_id" ref="model_cs_site_instruction"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_field'))]"/>
+        <field name="domain_force">['|', ('project_id.privacy_visibility', 'in', ['employees', 'portal']), ('project_id.message_partner_ids', 'in', [user.partner_id.id])]</field>
+    </record>
+    <record id="rule_cs_site_instruction_manager" model="ir.rule">
+        <field name="name">cs.site.instruction: managers all</field>
+        <field name="model_id" ref="model_cs_site_instruction"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_pm')), (4, ref('cs_core.group_cs_admin'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
 </odoo>

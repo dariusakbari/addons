@@ -258,6 +258,8 @@ class ProjectProject(models.Model):
     cs_contract_amount = fields.Monetary(
         string="Original Contract", currency_field="currency_id",
         groups="cs_core.group_cs_pm,cs_core.group_cs_accounting",
+        copy=False,  # QA R2-M1: a duplicate / project from a template starts
+                     # without a contract (seeded from its own sales order)
         help="Base contract value (net of sales tax), before change orders. "
              "Filled automatically from the sales order's untaxed total when "
              "the project is created from an approved estimate. Used for "
