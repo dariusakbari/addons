@@ -1,7 +1,7 @@
 {
     "name": "Construction Migration",
     "summary": "Idempotent migration of tagged tasks and legacy data into Construction control models",
-    "version": "19.0.0.1.2",
+    "version": "19.0.0.1.3",
     "author": "Construction Suite",
     "license": "OPL-1",
     "category": "Construction",

@@ -5,7 +5,7 @@
                "pass/fail/N-A questions, corrective actions, required photos, "
                "crew + supervisor signatures, controlled PDF, QR entry and "
                "recipient history.",
-    "version": "19.0.0.2.6",
+    "version": "19.0.0.2.7",
     "author": "Construction Suite",
     "license": "OPL-1",
     "category": "Construction",

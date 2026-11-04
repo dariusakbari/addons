@@ -1,7 +1,7 @@
 {
     "name": "Construction Project Hub",
     "summary": "SmartBuild-style project-centric navigation: all construction records inside the project form",
-    "version": "19.0.0.4.4",
+    "version": "19.0.0.4.5",
     "author": "Construction Suite",
     "license": "OPL-1",
     "category": "Construction",

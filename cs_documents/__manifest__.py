@@ -1,7 +1,7 @@
 {
     "name": "Construction Documents & Drawings",
     "summary": "Construction document metadata and revision control (supersede, never overwrite)",
-    "version": "19.0.0.4.2",
+    "version": "19.0.0.4.3",
     "author": "Construction Suite",
     "license": "OPL-1",
     "category": "Construction",

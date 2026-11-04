@@ -2,7 +2,7 @@
     "name": "Construction Reporting & Dashboards",
     "summary": "Graph/pivot analytics, project & portfolio dashboards, "
                "and printable log reports for construction records",
-    "version": "19.0.0.11.16",
+    "version": "19.0.0.11.17",
     "author": "Construction Suite",
     "license": "OPL-1",
     "category": "Construction",

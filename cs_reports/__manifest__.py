@@ -1,7 +1,7 @@
 {
     "name": "Construction Reporting — Branded Excel Exports",
     "summary": "One-click branded Excel exports for the construction registers",
-    "version": "19.0.0.1.2",
+    "version": "19.0.0.1.3",
     "author": "Construction Suite",
     "license": "OPL-1",
     "category": "Construction",

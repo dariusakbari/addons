@@ -1,7 +1,7 @@
 {
     "name": "Construction Mail & Notifications",
     "summary": "Email templates and send actions for construction records",
-    "version": "19.0.0.5.3",
+    "version": "19.0.0.5.4",
     "author": "Construction Suite",
     "license": "OPL-1",
     "category": "Construction",
