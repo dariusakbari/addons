@@ -33,11 +33,11 @@ class TestSafetyTemplates(TransactionCase):
         cls.template = tpl
         cls.safety_user = cls.env["res.users"].create({
             "name": "Safety Lead UT", "login": "safety_lead_ut",
-            "groups_id": [(4, cls.env.ref("cs_core.group_cs_safety").id),
+            "group_ids": [(4, cls.env.ref("cs_core.group_cs_safety").id),
                           (4, cls.env.ref("base.group_user").id)]})
         cls.field_user = cls.env["res.users"].create({
             "name": "Field User UT", "login": "field_ut",
-            "groups_id": [(4, cls.env.ref("cs_core.group_cs_field").id),
+            "group_ids": [(4, cls.env.ref("cs_core.group_cs_field").id),
                           (4, cls.env.ref("base.group_user").id)]})
         # make the project visible to the non-manager test users
         cls.project.message_subscribe(
@@ -163,7 +163,7 @@ class TestSafetyTemplates(TransactionCase):
         self._issue(r)
         r.action_lock()
         before = len(r.message_ids)
-        self._reopen(r, self.env.user, reason="corrected the location")
+        self._reopen(r, self.safety_user, reason="corrected the location")
         self.assertEqual(r.state, "draft")
         # the reopen is logged with the reason
         self.assertGreater(len(r.message_ids), before)
@@ -258,3 +258,35 @@ class TestSafetyTemplates(TransactionCase):
         self.assertEqual(r.overall_result, "attention")
 
 # TestSafetyRoute moved to test_safety_routes.py (QA M3: GET no longer creates).
+
+
+@tagged("post_install", "-at_install")
+class TestSafetyChildRules(TransactionCase):
+    """QA P-H1: safety report answers / signatures / distribution follow the
+    report's project privacy and company."""
+
+    def test_answers_follow_report_access(self):
+        G = lambda x: self.env.ref(x).id
+        company_b = self.env["res.company"].create({"name": "Safety Co B"})
+        field = self.env["res.users"].create({
+            "name": "sc_field", "login": "sc_field",
+            "group_ids": [(6, 0, [G("base.group_user"), G("cs_core.group_cs_field")])]})
+        lead_b = self.env["res.users"].create({
+            "name": "sc_lead_b", "login": "sc_lead_b",
+            "company_id": company_b.id, "company_ids": [(6, 0, company_b.ids)],
+            "group_ids": [(6, 0, [G("base.group_user"), G("cs_core.group_cs_safety")])]})
+        private = self.env["project.project"].create({
+            "name": "SC private", "privacy_visibility": "invited_users",
+            "company_id": self.env.company.id})
+        tpl = self.env.ref("cs_hse_templates.tpl_toolbox")
+        report = self.env["cs.safety.report"].create(
+            {"template_id": tpl.id, "project_id": private.id})
+        self.env.flush_all()
+        answer = report.answer_ids[:1]
+        self.assertTrue(answer)
+        for user in (field, lead_b):
+            with self.assertRaises(AccessError):
+                answer.with_user(user).read(["question_name"])
+            self.assertFalse(answer.with_user(user).search([("id", "=", answer.id)]))
+        private.message_subscribe(partner_ids=[field.partner_id.id])
+        answer.with_user(field).read(["question_name"])

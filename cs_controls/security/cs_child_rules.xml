@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Child records (lines, revisions, answers, ...) get the same record
+         rules as their parent, written through the parent field: project
+         privacy for field roles, manager-all, and multi-company. Generated
+         from the parent rules; keep in sync when a parent rule changes. -->
+
+    <!-- cs.change.order.line via order_id (cs.change.order) -->
+    <record id="rule_cs_change_order_line__rule_cs_co_member" model="ir.rule">
+        <field name="name">cs.change.order.line: Change Order: project members (via order_id)</field>
+        <field name="model_id" ref="model_cs_change_order_line"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_field'))]"/>
+        <field name="domain_force">['|', ('order_id.project_id.privacy_visibility', 'in', ['employees', 'portal']), ('order_id.project_id.message_partner_ids', 'in', [user.partner_id.id])]</field>
+    </record>
+    <record id="rule_cs_change_order_line__rule_cs_co_manager" model="ir.rule">
+        <field name="name">cs.change.order.line: Change Order: managers all (via order_id)</field>
+        <field name="model_id" ref="model_cs_change_order_line"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_accounting')), (4, ref('cs_core.group_cs_admin')), (4, ref('cs_core.group_cs_pm'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
+    <record id="rule_cs_change_order_line__rule_cs_change_order_company" model="ir.rule">
+        <field name="name">cs.change.order.line: cs.change.order: multi-company (via order_id)</field>
+        <field name="model_id" ref="model_cs_change_order_line"/>
+        <field name="domain_force">[('order_id.company_id', 'in', company_ids + [False])]</field>
+    </record>
+
+    <!-- cs.submittal.revision via submittal_id (cs.submittal) -->
+    <record id="rule_cs_submittal_revision__rule_cs_submittal_member" model="ir.rule">
+        <field name="name">cs.submittal.revision: Submittal: project members (via submittal_id)</field>
+        <field name="model_id" ref="model_cs_submittal_revision"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_field'))]"/>
+        <field name="domain_force">['|', ('submittal_id.project_id.privacy_visibility', 'in', ['employees', 'portal']), ('submittal_id.project_id.message_partner_ids', 'in', [user.partner_id.id])]</field>
+    </record>
+    <record id="rule_cs_submittal_revision__rule_cs_submittal_manager" model="ir.rule">
+        <field name="name">cs.submittal.revision: Submittal: managers all (via submittal_id)</field>
+        <field name="model_id" ref="model_cs_submittal_revision"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_admin')), (4, ref('cs_core.group_cs_pm'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
+    <record id="rule_cs_submittal_revision__rule_cs_submittal_company" model="ir.rule">
+        <field name="name">cs.submittal.revision: cs.submittal: multi-company (via submittal_id)</field>
+        <field name="model_id" ref="model_cs_submittal_revision"/>
+        <field name="domain_force">[('submittal_id.company_id', 'in', company_ids + [False])]</field>
+    </record>
+</odoo>

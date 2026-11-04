@@ -15,6 +15,7 @@
         "security/ir.model.access.csv",
         "security/cs_hse_templates_rules.xml",
         "security/cs_company_rules.xml",
+        "security/cs_child_rules.xml",
         "views/safety_template_views.xml",
         "views/safety_report_views.xml",
         "wizard/safety_qr_wizard_views.xml",

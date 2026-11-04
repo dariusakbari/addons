@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Child records (lines, revisions, answers, ...) get the same record
+         rules as their parent, written through the parent field: project
+         privacy for field roles, manager-all, and multi-company. Generated
+         from the parent rules; keep in sync when a parent rule changes. -->
+
+    <!-- cs.lookahead.line via lookahead_id (cs.lookahead) -->
+    <record id="rule_cs_lookahead_line__rule_cs_lookahead_member" model="ir.rule">
+        <field name="name">cs.lookahead.line: Look-Ahead: project members (via lookahead_id)</field>
+        <field name="model_id" ref="model_cs_lookahead_line"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_field'))]"/>
+        <field name="domain_force">['|', ('lookahead_id.project_id.privacy_visibility', 'in', ['employees', 'portal']), ('lookahead_id.project_id.message_partner_ids', 'in', [user.partner_id.id])]</field>
+    </record>
+    <record id="rule_cs_lookahead_line__rule_cs_lookahead_manager" model="ir.rule">
+        <field name="name">cs.lookahead.line: Look-Ahead: managers all (via lookahead_id)</field>
+        <field name="model_id" ref="model_cs_lookahead_line"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_admin')), (4, ref('cs_core.group_cs_coordinator')), (4, ref('cs_core.group_cs_pm'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
+    <record id="rule_cs_lookahead_line__rule_cs_lookahead_company" model="ir.rule">
+        <field name="name">cs.lookahead.line: cs.lookahead: multi-company (via lookahead_id)</field>
+        <field name="model_id" ref="model_cs_lookahead_line"/>
+        <field name="domain_force">[('lookahead_id.company_id', 'in', company_ids + [False])]</field>
+    </record>
+</odoo>

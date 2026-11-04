@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Child records (lines, revisions, answers, ...) get the same record
+         rules as their parent, written through the parent field: project
+         privacy for field roles, manager-all, and multi-company. Generated
+         from the parent rules; keep in sync when a parent rule changes. -->
+
+    <!-- cs.daily.log.labour via log_id (cs.daily.log) -->
+    <record id="rule_cs_daily_log_labour__rule_dsl_member" model="ir.rule">
+        <field name="name">cs.daily.log.labour: Daily Log: project members (via log_id)</field>
+        <field name="model_id" ref="model_cs_daily_log_labour"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_field'))]"/>
+        <field name="domain_force">['|', ('log_id.project_id.privacy_visibility', 'in', ['employees', 'portal']), ('log_id.project_id.message_partner_ids', 'in', [user.partner_id.id])]</field>
+    </record>
+    <record id="rule_cs_daily_log_labour__rule_dsl_manager" model="ir.rule">
+        <field name="name">cs.daily.log.labour: Daily Log: managers all (via log_id)</field>
+        <field name="model_id" ref="model_cs_daily_log_labour"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_admin')), (4, ref('cs_core.group_cs_pm'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
+    <record id="rule_cs_daily_log_labour__rule_cs_daily_log_company" model="ir.rule">
+        <field name="name">cs.daily.log.labour: cs.daily.log: multi-company (via log_id)</field>
+        <field name="model_id" ref="model_cs_daily_log_labour"/>
+        <field name="domain_force">[('log_id.company_id', 'in', company_ids + [False])]</field>
+    </record>
+
+    <!-- cs.inspection.line via inspection_id (cs.inspection) -->
+    <record id="rule_cs_inspection_line__rule_cs_inspection_member" model="ir.rule">
+        <field name="name">cs.inspection.line: cs.inspection: project members (via inspection_id)</field>
+        <field name="model_id" ref="model_cs_inspection_line"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_field'))]"/>
+        <field name="domain_force">['|', ('inspection_id.project_id.privacy_visibility', 'in', ['employees', 'portal']), ('inspection_id.project_id.message_partner_ids', 'in', [user.partner_id.id])]</field>
+    </record>
+    <record id="rule_cs_inspection_line__rule_cs_inspection_manager" model="ir.rule">
+        <field name="name">cs.inspection.line: cs.inspection: managers all (via inspection_id)</field>
+        <field name="model_id" ref="model_cs_inspection_line"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_admin')), (4, ref('cs_core.group_cs_pm'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
+    <record id="rule_cs_inspection_line__rule_cs_inspection_company" model="ir.rule">
+        <field name="name">cs.inspection.line: cs.inspection: multi-company (via inspection_id)</field>
+        <field name="model_id" ref="model_cs_inspection_line"/>
+        <field name="domain_force">[('inspection_id.company_id', 'in', company_ids + [False])]</field>
+    </record>
+
+    <!-- cs.meeting.action via meeting_id (cs.meeting) -->
+    <record id="rule_cs_meeting_action__rule_cs_meeting_member" model="ir.rule">
+        <field name="name">cs.meeting.action: cs.meeting: project members (via meeting_id)</field>
+        <field name="model_id" ref="model_cs_meeting_action"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_field'))]"/>
+        <field name="domain_force">['|', ('meeting_id.project_id.privacy_visibility', 'in', ['employees', 'portal']), ('meeting_id.project_id.message_partner_ids', 'in', [user.partner_id.id])]</field>
+    </record>
+    <record id="rule_cs_meeting_action__rule_cs_meeting_manager" model="ir.rule">
+        <field name="name">cs.meeting.action: cs.meeting: managers all (via meeting_id)</field>
+        <field name="model_id" ref="model_cs_meeting_action"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_admin')), (4, ref('cs_core.group_cs_pm'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
+    <record id="rule_cs_meeting_action__rule_cs_meeting_company" model="ir.rule">
+        <field name="name">cs.meeting.action: cs.meeting: multi-company (via meeting_id)</field>
+        <field name="model_id" ref="model_cs_meeting_action"/>
+        <field name="domain_force">[('meeting_id.company_id', 'in', company_ids + [False])]</field>
+    </record>
+
+    <!-- cs.meeting.distribution via meeting_id (cs.meeting) -->
+    <record id="rule_cs_meeting_distribution__rule_cs_meeting_member" model="ir.rule">
+        <field name="name">cs.meeting.distribution: cs.meeting: project members (via meeting_id)</field>
+        <field name="model_id" ref="model_cs_meeting_distribution"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_field'))]"/>
+        <field name="domain_force">['|', ('meeting_id.project_id.privacy_visibility', 'in', ['employees', 'portal']), ('meeting_id.project_id.message_partner_ids', 'in', [user.partner_id.id])]</field>
+    </record>
+    <record id="rule_cs_meeting_distribution__rule_cs_meeting_manager" model="ir.rule">
+        <field name="name">cs.meeting.distribution: cs.meeting: managers all (via meeting_id)</field>
+        <field name="model_id" ref="model_cs_meeting_distribution"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_admin')), (4, ref('cs_core.group_cs_pm'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
+    <record id="rule_cs_meeting_distribution__rule_cs_meeting_company" model="ir.rule">
+        <field name="name">cs.meeting.distribution: cs.meeting: multi-company (via meeting_id)</field>
+        <field name="model_id" ref="model_cs_meeting_distribution"/>
+        <field name="domain_force">[('meeting_id.company_id', 'in', company_ids + [False])]</field>
+    </record>
+
+    <!-- cs.site.attendance.line via sheet_id (cs.site.attendance) -->
+    <record id="rule_cs_site_attendance_line__rule_cs_site_attendance_member" model="ir.rule">
+        <field name="name">cs.site.attendance.line: cs.site.attendance: project members (via sheet_id)</field>
+        <field name="model_id" ref="model_cs_site_attendance_line"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_field'))]"/>
+        <field name="domain_force">['|', ('sheet_id.project_id.privacy_visibility', 'in', ['employees', 'portal']), ('sheet_id.project_id.message_partner_ids', 'in', [user.partner_id.id])]</field>
+    </record>
+    <record id="rule_cs_site_attendance_line__rule_cs_site_attendance_manager" model="ir.rule">
+        <field name="name">cs.site.attendance.line: cs.site.attendance: managers all (via sheet_id)</field>
+        <field name="model_id" ref="model_cs_site_attendance_line"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_admin')), (4, ref('cs_core.group_cs_pm'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
+    <record id="rule_cs_site_attendance_line__rule_cs_site_attendance_company" model="ir.rule">
+        <field name="name">cs.site.attendance.line: cs.site.attendance: multi-company (via sheet_id)</field>
+        <field name="model_id" ref="model_cs_site_attendance_line"/>
+        <field name="domain_force">[('sheet_id.company_id', 'in', company_ids + [False])]</field>
+    </record>
+
+    <!-- cs.site.instruction.distribution via instruction_id (cs.site.instruction) -->
+    <record id="rule_cs_site_instruction_distribution__rule_cs_site_instruction_company" model="ir.rule">
+        <field name="name">cs.site.instruction.distribution: cs.site.instruction: multi-company (via instruction_id)</field>
+        <field name="model_id" ref="model_cs_site_instruction_distribution"/>
+        <field name="domain_force">[('instruction_id.company_id', 'in', company_ids + [False])]</field>
+    </record>
+
+    <!-- cs.transmittal.line via transmittal_id (cs.transmittal) -->
+    <record id="rule_cs_transmittal_line__rule_cs_transmittal_member" model="ir.rule">
+        <field name="name">cs.transmittal.line: cs.transmittal: project members (via transmittal_id)</field>
+        <field name="model_id" ref="model_cs_transmittal_line"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_field'))]"/>
+        <field name="domain_force">['|', ('transmittal_id.project_id.privacy_visibility', 'in', ['employees', 'portal']), ('transmittal_id.project_id.message_partner_ids', 'in', [user.partner_id.id])]</field>
+    </record>
+    <record id="rule_cs_transmittal_line__rule_cs_transmittal_manager" model="ir.rule">
+        <field name="name">cs.transmittal.line: cs.transmittal: managers all (via transmittal_id)</field>
+        <field name="model_id" ref="model_cs_transmittal_line"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_admin')), (4, ref('cs_core.group_cs_pm'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
+    <record id="rule_cs_transmittal_line__rule_cs_transmittal_company" model="ir.rule">
+        <field name="name">cs.transmittal.line: cs.transmittal: multi-company (via transmittal_id)</field>
+        <field name="model_id" ref="model_cs_transmittal_line"/>
+        <field name="domain_force">[('transmittal_id.company_id', 'in', company_ids + [False])]</field>
+    </record>
+</odoo>

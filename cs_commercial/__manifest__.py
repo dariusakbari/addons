@@ -9,6 +9,7 @@
     "data": [
         "security/ir.model.access.csv",
         "security/cs_company_rules.xml",
+        "security/cs_child_rules.xml",
         "views/cs_commercial_views.xml",
         "views/cs_payment_views.xml",
         "views/cs_purchase_views.xml",

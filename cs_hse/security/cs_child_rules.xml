@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Child records (lines, revisions, answers, ...) get the same record
+         rules as their parent, written through the parent field: project
+         privacy for field roles, manager-all, and multi-company. Generated
+         from the parent rules; keep in sync when a parent rule changes. -->
+
+    <!-- cs.flha.hazard via flha_id (cs.flha) -->
+    <record id="rule_cs_flha_hazard__rule_flha_member" model="ir.rule">
+        <field name="name">cs.flha.hazard: FLHA: project members (via flha_id)</field>
+        <field name="model_id" ref="model_cs_flha_hazard"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_field'))]"/>
+        <field name="domain_force">['|', ('flha_id.project_id.privacy_visibility', 'in', ['employees', 'portal']), ('flha_id.project_id.message_partner_ids', 'in', [user.partner_id.id])]</field>
+    </record>
+    <record id="rule_cs_flha_hazard__rule_flha_manager" model="ir.rule">
+        <field name="name">cs.flha.hazard: FLHA: managers all (via flha_id)</field>
+        <field name="model_id" ref="model_cs_flha_hazard"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_admin')), (4, ref('cs_core.group_cs_pm')), (4, ref('cs_core.group_cs_safety'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
+    <record id="rule_cs_flha_hazard__rule_cs_flha_company" model="ir.rule">
+        <field name="name">cs.flha.hazard: cs.flha: multi-company (via flha_id)</field>
+        <field name="model_id" ref="model_cs_flha_hazard"/>
+        <field name="domain_force">[('flha_id.company_id', 'in', company_ids + [False])]</field>
+    </record>
+
+    <!-- cs.flha.signoff via flha_id (cs.flha) -->
+    <record id="rule_cs_flha_signoff__rule_flha_member" model="ir.rule">
+        <field name="name">cs.flha.signoff: FLHA: project members (via flha_id)</field>
+        <field name="model_id" ref="model_cs_flha_signoff"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_field'))]"/>
+        <field name="domain_force">['|', ('flha_id.project_id.privacy_visibility', 'in', ['employees', 'portal']), ('flha_id.project_id.message_partner_ids', 'in', [user.partner_id.id])]</field>
+    </record>
+    <record id="rule_cs_flha_signoff__rule_flha_manager" model="ir.rule">
+        <field name="name">cs.flha.signoff: FLHA: managers all (via flha_id)</field>
+        <field name="model_id" ref="model_cs_flha_signoff"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_admin')), (4, ref('cs_core.group_cs_pm')), (4, ref('cs_core.group_cs_safety'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
+    <record id="rule_cs_flha_signoff__rule_cs_flha_company" model="ir.rule">
+        <field name="name">cs.flha.signoff: cs.flha: multi-company (via flha_id)</field>
+        <field name="model_id" ref="model_cs_flha_signoff"/>
+        <field name="domain_force">[('flha_id.company_id', 'in', company_ids + [False])]</field>
+    </record>
+
+    <!-- cs.toolbox.attendee via talk_id (cs.toolbox.talk) -->
+    <record id="rule_cs_toolbox_attendee__rule_tbt_member" model="ir.rule">
+        <field name="name">cs.toolbox.attendee: Toolbox: project members (via talk_id)</field>
+        <field name="model_id" ref="model_cs_toolbox_attendee"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_field'))]"/>
+        <field name="domain_force">['|', ('talk_id.project_id.privacy_visibility', 'in', ['employees', 'portal']), ('talk_id.project_id.message_partner_ids', 'in', [user.partner_id.id])]</field>
+    </record>
+    <record id="rule_cs_toolbox_attendee__rule_tbt_manager" model="ir.rule">
+        <field name="name">cs.toolbox.attendee: Toolbox: managers all (via talk_id)</field>
+        <field name="model_id" ref="model_cs_toolbox_attendee"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_admin')), (4, ref('cs_core.group_cs_pm')), (4, ref('cs_core.group_cs_safety'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
+    <record id="rule_cs_toolbox_attendee__rule_cs_toolbox_talk_company" model="ir.rule">
+        <field name="name">cs.toolbox.attendee: cs.toolbox.talk: multi-company (via talk_id)</field>
+        <field name="model_id" ref="model_cs_toolbox_attendee"/>
+        <field name="domain_force">[('talk_id.company_id', 'in', company_ids + [False])]</field>
+    </record>
+</odoo>

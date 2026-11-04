@@ -33,8 +33,11 @@ class SaleOrderLine(models.Model):
                 project.reinvoiced_sale_order_id = order
             # Seed a blank Original Contract from the SO untaxed total, same as
             # the create path below. Guarded so a manually set value is kept.
-            if "cs_contract_amount" in project._fields and not project.cs_contract_amount:
-                project.cs_contract_amount = order.amount_untaxed
+            # sudo: the contract fields are restricted to PM / Accounting
+            # (groups=), but the salesperson confirming the order seeds them.
+            if "cs_contract_amount" in project._fields \
+                    and not project.sudo().cs_contract_amount:
+                project.sudo().cs_contract_amount = order.amount_untaxed
             return project
 
         project = super()._timesheet_create_project()
@@ -49,6 +52,9 @@ class SaleOrderLine(models.Model):
                 project.name = base_name
             # Seed the Original Contract with the sales order's untaxed total
             # (net of sales tax). Change orders add to it via cs_contract_value.
-            if "cs_contract_amount" in project._fields and not project.cs_contract_amount:
-                project.cs_contract_amount = order.amount_untaxed
+            # sudo: the contract fields are restricted to PM / Accounting
+            # (groups=), but the salesperson confirming the order seeds them.
+            if "cs_contract_amount" in project._fields \
+                    and not project.sudo().cs_contract_amount:
+                project.sudo().cs_contract_amount = order.amount_untaxed
         return project

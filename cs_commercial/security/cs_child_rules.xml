@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Child records (lines, revisions, answers, ...) get the same record
+         rules as their parent, written through the parent field: project
+         privacy for field roles, manager-all, and multi-company. Generated
+         from the parent rules; keep in sync when a parent rule changes. -->
+
+    <!-- cs.payment.application.line via application_id (cs.payment.application) -->
+    <record id="rule_cs_payment_application_line__rule_cs_payment_application_company" model="ir.rule">
+        <field name="name">cs.payment.application.line: cs.payment.application: multi-company (via application_id)</field>
+        <field name="model_id" ref="model_cs_payment_application_line"/>
+        <field name="domain_force">[('application_id.company_id', 'in', company_ids + [False])]</field>
+    </record>
+
+    <!-- cs.project.budget.line via budget_id (cs.project.budget) -->
+    <record id="rule_cs_project_budget_line__rule_cs_project_budget_company" model="ir.rule">
+        <field name="name">cs.project.budget.line: cs.project.budget: multi-company (via budget_id)</field>
+        <field name="model_id" ref="model_cs_project_budget_line"/>
+        <field name="domain_force">[('budget_id.company_id', 'in', company_ids + [False])]</field>
+    </record>
+
+    <!-- cs.po.sov.line via order_id (purchase.order) -->
+    <record id="rule_cs_po_sov_line__purchase_order_company" model="ir.rule">
+        <field name="name">cs.po.sov.line: Purchase order: multi-company (via order_id)</field>
+        <field name="model_id" ref="model_cs_po_sov_line"/>
+        <field name="domain_force">[('order_id.company_id', 'in', company_ids + [False])]</field>
+    </record>
+</odoo>

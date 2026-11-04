@@ -14,7 +14,7 @@ class TestGtePortal(TransactionCase):
         portal_group = cls.env.ref("base.group_portal")
         cls.portal_user = cls.env["res.users"].create({
             "name": "Portal Consultant", "login": "portal.consultant.test",
-            "partner_id": cls.consultant.id, "groups_id": [(6, 0, [portal_group.id])],
+            "partner_id": cls.consultant.id, "group_ids": [(6, 0, [portal_group.id])],
         })
         cls.shared = cls.env["cs.rfi"].create({
             "subject": "Shared RFI", "project_id": cls.project.id,

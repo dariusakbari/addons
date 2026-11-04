@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Child records (lines, revisions, answers, ...) get the same record
+         rules as their parent, written through the parent field: project
+         privacy for field roles, manager-all, and multi-company. Generated
+         from the parent rules; keep in sync when a parent rule changes. -->
+
+    <!-- cs.safety.report.answer via report_id (cs.safety.report) -->
+    <record id="rule_cs_safety_report_answer__rule_safety_report_member" model="ir.rule">
+        <field name="name">cs.safety.report.answer: Safety Report: project members (via report_id)</field>
+        <field name="model_id" ref="model_cs_safety_report_answer"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_field')), (4, ref('cs_core.group_cs_coordinator'))]"/>
+        <field name="domain_force">['|', ('report_id.project_id.privacy_visibility', 'in', ['employees', 'portal']), ('report_id.project_id.message_partner_ids', 'in', [user.partner_id.id])]</field>
+    </record>
+    <record id="rule_cs_safety_report_answer__rule_safety_report_manager" model="ir.rule">
+        <field name="name">cs.safety.report.answer: Safety Report: managers all (via report_id)</field>
+        <field name="model_id" ref="model_cs_safety_report_answer"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_admin')), (4, ref('cs_core.group_cs_pm')), (4, ref('cs_core.group_cs_safety'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
+    <record id="rule_cs_safety_report_answer__rule_cs_safety_report_company" model="ir.rule">
+        <field name="name">cs.safety.report.answer: cs.safety.report: multi-company (via report_id)</field>
+        <field name="model_id" ref="model_cs_safety_report_answer"/>
+        <field name="domain_force">[('report_id.company_id', 'in', company_ids + [False])]</field>
+    </record>
+
+    <!-- cs.safety.report.distribution via report_id (cs.safety.report) -->
+    <record id="rule_cs_safety_report_distribution__rule_safety_report_member" model="ir.rule">
+        <field name="name">cs.safety.report.distribution: Safety Report: project members (via report_id)</field>
+        <field name="model_id" ref="model_cs_safety_report_distribution"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_field')), (4, ref('cs_core.group_cs_coordinator'))]"/>
+        <field name="domain_force">['|', ('report_id.project_id.privacy_visibility', 'in', ['employees', 'portal']), ('report_id.project_id.message_partner_ids', 'in', [user.partner_id.id])]</field>
+    </record>
+    <record id="rule_cs_safety_report_distribution__rule_safety_report_manager" model="ir.rule">
+        <field name="name">cs.safety.report.distribution: Safety Report: managers all (via report_id)</field>
+        <field name="model_id" ref="model_cs_safety_report_distribution"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_admin')), (4, ref('cs_core.group_cs_pm')), (4, ref('cs_core.group_cs_safety'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
+    <record id="rule_cs_safety_report_distribution__rule_cs_safety_report_company" model="ir.rule">
+        <field name="name">cs.safety.report.distribution: cs.safety.report: multi-company (via report_id)</field>
+        <field name="model_id" ref="model_cs_safety_report_distribution"/>
+        <field name="domain_force">[('report_id.company_id', 'in', company_ids + [False])]</field>
+    </record>
+
+    <!-- cs.safety.report.signature via report_id (cs.safety.report) -->
+    <record id="rule_cs_safety_report_signature__rule_safety_report_member" model="ir.rule">
+        <field name="name">cs.safety.report.signature: Safety Report: project members (via report_id)</field>
+        <field name="model_id" ref="model_cs_safety_report_signature"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_field')), (4, ref('cs_core.group_cs_coordinator'))]"/>
+        <field name="domain_force">['|', ('report_id.project_id.privacy_visibility', 'in', ['employees', 'portal']), ('report_id.project_id.message_partner_ids', 'in', [user.partner_id.id])]</field>
+    </record>
+    <record id="rule_cs_safety_report_signature__rule_safety_report_manager" model="ir.rule">
+        <field name="name">cs.safety.report.signature: Safety Report: managers all (via report_id)</field>
+        <field name="model_id" ref="model_cs_safety_report_signature"/>
+        <field name="groups" eval="[(4, ref('cs_core.group_cs_admin')), (4, ref('cs_core.group_cs_pm')), (4, ref('cs_core.group_cs_safety'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
+    <record id="rule_cs_safety_report_signature__rule_cs_safety_report_company" model="ir.rule">
+        <field name="name">cs.safety.report.signature: cs.safety.report: multi-company (via report_id)</field>
+        <field name="model_id" ref="model_cs_safety_report_signature"/>
+        <field name="domain_force">[('report_id.company_id', 'in', company_ids + [False])]</field>
+    </record>
+
+    <!-- cs.safety.template.section via template_id (cs.safety.template) -->
+    <record id="rule_cs_safety_template_section__rule_cs_safety_template_company" model="ir.rule">
+        <field name="name">cs.safety.template.section: cs.safety.template: multi-company (via template_id)</field>
+        <field name="model_id" ref="model_cs_safety_template_section"/>
+        <field name="domain_force">[('template_id.company_id', 'in', company_ids + [False])]</field>
+    </record>
+
+    <!-- cs.safety.template.question via section_id (cs.safety.template.section) -->
+    <record id="rule_cs_safety_template_question__rule_cs_safety_template_company" model="ir.rule">
+        <field name="name">cs.safety.template.question: cs.safety.template: multi-company (via section_id)</field>
+        <field name="model_id" ref="model_cs_safety_template_question"/>
+        <field name="domain_force">[('section_id.template_id.company_id', 'in', company_ids + [False])]</field>
+    </record>
+</odoo>

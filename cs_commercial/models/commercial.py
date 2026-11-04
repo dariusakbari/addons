@@ -257,16 +257,19 @@ class ProjectProject(models.Model):
         groups="cs_core.group_cs_pm,cs_core.group_cs_accounting")
     cs_contract_amount = fields.Monetary(
         string="Original Contract", currency_field="currency_id",
+        groups="cs_core.group_cs_pm,cs_core.group_cs_accounting",
         help="Base contract value (net of sales tax), before change orders. "
              "Filled automatically from the sales order's untaxed total when "
              "the project is created from an approved estimate. Used for "
              "progress billing.")
     cs_change_order_approved = fields.Monetary(
         string="Approved Changes", currency_field="currency_id",
+        groups="cs_core.group_cs_pm,cs_core.group_cs_accounting",
         compute="_compute_cs_contract_value",
         help="Sum of approved change orders (net of tax) on this project.")
     cs_contract_value = fields.Monetary(
         string="Contract Value", currency_field="currency_id",
+        groups="cs_core.group_cs_pm,cs_core.group_cs_accounting",
         compute="_compute_cs_contract_value",
         help="Current contract value: original contract plus approved change "
              "orders, net of sales tax.")

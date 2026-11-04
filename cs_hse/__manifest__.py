@@ -10,6 +10,7 @@
         "security/ir.model.access.csv",
         "security/cs_hse_rules.xml",
         "security/cs_company_rules.xml",
+        "security/cs_child_rules.xml",
         "views/cs_hse_views.xml",
         "views/cs_register_views.xml",
         "views/project_link_views.xml",
