@@ -5,10 +5,11 @@
     "author": "Construction Suite",
     "license": "OPL-1",
     "category": "Construction",
-    "depends": ["cs_core"],
+    "depends": ["cs_core", "cs_controls"],
     "data": [
         "security/ir.model.access.csv",
         "security/cs_hse_rules.xml",
+        "security/cs_company_rules.xml",
         "views/cs_hse_views.xml",
         "views/cs_register_views.xml",
         "views/project_link_views.xml",
