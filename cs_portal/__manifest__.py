@@ -2,7 +2,7 @@
     "name": "Construction Portal",
     "summary": "Share RFIs, submittals and transmittals with external "
                "consultants, clients and suppliers; log their responses",
-    "version": "19.0.0.1.1",
+    "version": "19.0.0.1.2",
     "author": "Construction Suite",
     "license": "OPL-1",
     "category": "Construction",
