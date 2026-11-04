@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Multi-company isolation (global rules, apply to every user).
+         A record is visible only in the companies the user is allowed in
+         and has currently enabled; records without a company stay shared. -->
+    <record id="rule_cs_closeout_item_company" model="ir.rule">
+        <field name="name">cs.closeout.item: multi-company</field>
+        <field name="model_id" ref="model_cs_closeout_item"/>
+        <field name="domain_force">[('company_id', 'in', company_ids + [False])]</field>
+    </record>
+    <record id="rule_cs_daily_log_company" model="ir.rule">
+        <field name="name">cs.daily.log: multi-company</field>
+        <field name="model_id" ref="model_cs_daily_log"/>
+        <field name="domain_force">[('company_id', 'in', company_ids + [False])]</field>
+    </record>
+    <record id="rule_cs_field_issue_company" model="ir.rule">
+        <field name="name">cs.field.issue: multi-company</field>
+        <field name="model_id" ref="model_cs_field_issue"/>
+        <field name="domain_force">[('company_id', 'in', company_ids + [False])]</field>
+    </record>
+    <record id="rule_cs_gate_pass_company" model="ir.rule">
+        <field name="name">cs.gate.pass: multi-company</field>
+        <field name="model_id" ref="model_cs_gate_pass"/>
+        <field name="domain_force">[('company_id', 'in', company_ids + [False])]</field>
+    </record>
+    <record id="rule_cs_inspection_company" model="ir.rule">
+        <field name="name">cs.inspection: multi-company</field>
+        <field name="model_id" ref="model_cs_inspection"/>
+        <field name="domain_force">[('company_id', 'in', company_ids + [False])]</field>
+    </record>
+    <record id="rule_cs_meeting_company" model="ir.rule">
+        <field name="name">cs.meeting: multi-company</field>
+        <field name="model_id" ref="model_cs_meeting"/>
+        <field name="domain_force">[('company_id', 'in', company_ids + [False])]</field>
+    </record>
+    <record id="rule_cs_ncr_company" model="ir.rule">
+        <field name="name">cs.ncr: multi-company</field>
+        <field name="model_id" ref="model_cs_ncr"/>
+        <field name="domain_force">[('company_id', 'in', company_ids + [False])]</field>
+    </record>
+    <record id="rule_cs_punch_item_company" model="ir.rule">
+        <field name="name">cs.punch.item: multi-company</field>
+        <field name="model_id" ref="model_cs_punch_item"/>
+        <field name="domain_force">[('company_id', 'in', company_ids + [False])]</field>
+    </record>
+    <record id="rule_cs_shop_drawing_company" model="ir.rule">
+        <field name="name">cs.shop.drawing: multi-company</field>
+        <field name="model_id" ref="model_cs_shop_drawing"/>
+        <field name="domain_force">[('company_id', 'in', company_ids + [False])]</field>
+    </record>
+    <record id="rule_cs_site_attendance_company" model="ir.rule">
+        <field name="name">cs.site.attendance: multi-company</field>
+        <field name="model_id" ref="model_cs_site_attendance"/>
+        <field name="domain_force">[('company_id', 'in', company_ids + [False])]</field>
+    </record>
+    <record id="rule_cs_site_instruction_company" model="ir.rule">
+        <field name="name">cs.site.instruction: multi-company</field>
+        <field name="model_id" ref="model_cs_site_instruction"/>
+        <field name="domain_force">[('company_id', 'in', company_ids + [False])]</field>
+    </record>
+    <record id="rule_cs_transmittal_company" model="ir.rule">
+        <field name="name">cs.transmittal: multi-company</field>
+        <field name="model_id" ref="model_cs_transmittal"/>
+        <field name="domain_force">[('company_id', 'in', company_ids + [False])]</field>
+    </record>
+    <record id="rule_cs_visitor_log_company" model="ir.rule">
+        <field name="name">cs.visitor.log: multi-company</field>
+        <field name="model_id" ref="model_cs_visitor_log"/>
+        <field name="domain_force">[('company_id', 'in', company_ids + [False])]</field>
+    </record>
+</odoo>

@@ -8,6 +8,7 @@
     "depends": ["cs_controls", "analytic", "purchase"],
     "data": [
         "security/ir.model.access.csv",
+        "security/cs_company_rules.xml",
         "views/cs_commercial_views.xml",
         "views/cs_payment_views.xml",
         "views/cs_purchase_views.xml",

@@ -6,8 +6,12 @@ from odoo import api, fields, models
 class ProjectProject(models.Model):
     _inherit = "project.project"
 
-    def cs_exec_summary(self):
-        """Per-project executive KPIs for the summary report."""
+    def _cs_exec_summary(self):
+        """Per-project executive KPIs for the summary report.
+
+        Private (not callable over RPC). Budget and forecast are read with
+        sudo only for users in the money groups; everyone else gets 0 and
+        ``show_money`` False, so the report hides those columns."""
         self.ensure_one()
         today = fields.Date.today()
 
@@ -18,9 +22,14 @@ class ProjectProject(models.Model):
         open_co = self.env["cs.change.order"].search([
             ("project_id", "=", self.id),
             ("state", "not in", ("closed", "cancelled", "rejected"))])
-        budget = self.env["cs.project.budget"].sudo().search(
-            [("project_id", "=", self.id)], limit=1)
+        show_money = any(self.env.user.has_group(g)
+                         for g in self.env["cs.dashboard"]._MONEY_GROUPS)
+        budget = self.env["cs.project.budget"]
+        if show_money:
+            budget = budget.sudo().search(
+                [("project_id", "=", self.id)], limit=1)
         return {
+            "show_money": show_money,
             "progress": round((self.task_completion_percentage or 0.0) * 100.0),
             "rfi_open": cnt("cs.rfi", [("state", "in",
                             ("draft", "open", "sent", "answered"))]),

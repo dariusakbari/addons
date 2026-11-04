@@ -257,29 +257,4 @@ class TestSafetyTemplates(TransactionCase):
         self.assertGreaterEqual(r.fail_count, 1)
         self.assertEqual(r.overall_result, "attention")
 
-
-@tagged("post_install", "-at_install")
-class TestSafetyRoute(HttpCase):
-    """The /safety/new QR deep link: valid project starts a report, a missing
-    project falls back to a selection page instead of erroring."""
-
-    def test_route_valid_and_missing_project(self):
-        project = self.env["project.project"].create({"name": "RT-SAFE"})
-        tpl = self.env.ref("cs_hse_templates.tpl_toolbox")
-        user = self.env["res.users"].create({
-            "name": "Route Tester", "login": "route_tester",
-            "password": "route_tester_pw",
-            "groups_id": [(4, self.env.ref("cs_core.group_cs_safety").id),
-                          (4, self.env.ref("base.group_user").id)]})
-        self.authenticate("route_tester", "route_tester_pw")
-        Report = self.env["cs.safety.report"]
-        base = Report.search_count([])
-        # valid project -> a report is created (then redirected to the backend)
-        self.url_open("/safety/new?template_id=%s&project_id=%s"
-                      % (tpl.id, project.id))
-        self.assertEqual(Report.search_count([]), base + 1)
-        # missing project -> selection page, no report created
-        resp = self.url_open("/safety/new?template_id=%s" % tpl.id)
-        self.assertEqual(resp.status_code, 200)
-        self.assertIn(b"Select the project", resp.content)
-        self.assertEqual(Report.search_count([]), base + 1)
+# TestSafetyRoute moved to test_safety_routes.py (QA M3: GET no longer creates).

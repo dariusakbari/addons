@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Multi-company isolation (global rules, apply to every user).
+         A record is visible only in the companies the user is allowed in
+         and has currently enabled; records without a company stay shared. -->
+    <record id="rule_cs_labour_rate_company" model="ir.rule">
+        <field name="name">cs.labour.rate: multi-company</field>
+        <field name="model_id" ref="model_cs_labour_rate"/>
+        <field name="domain_force">[('company_id', 'in', company_ids + [False])]</field>
+    </record>
+    <record id="rule_cs_payment_application_company" model="ir.rule">
+        <field name="name">cs.payment.application: multi-company</field>
+        <field name="model_id" ref="model_cs_payment_application"/>
+        <field name="domain_force">[('company_id', 'in', company_ids + [False])]</field>
+    </record>
+    <record id="rule_cs_project_budget_company" model="ir.rule">
+        <field name="name">cs.project.budget: multi-company</field>
+        <field name="model_id" ref="model_cs_project_budget"/>
+        <field name="domain_force">[('company_id', 'in', company_ids + [False])]</field>
+    </record>
+</odoo>

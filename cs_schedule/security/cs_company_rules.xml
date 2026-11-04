@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Multi-company isolation (global rules, apply to every user).
+         A record is visible only in the companies the user is allowed in
+         and has currently enabled; records without a company stay shared. -->
+    <record id="rule_cs_delay_event_company" model="ir.rule">
+        <field name="name">cs.delay.event: multi-company</field>
+        <field name="model_id" ref="model_cs_delay_event"/>
+        <field name="domain_force">[('company_id', 'in', company_ids + [False])]</field>
+    </record>
+    <record id="rule_cs_lookahead_company" model="ir.rule">
+        <field name="name">cs.lookahead: multi-company</field>
+        <field name="model_id" ref="model_cs_lookahead"/>
+        <field name="domain_force">[('company_id', 'in', company_ids + [False])]</field>
+    </record>
+</odoo>

@@ -31,4 +31,26 @@
         <field name="perm_create" eval="False"/>
         <field name="perm_unlink" eval="False"/>
     </record>
+    <!-- Child records: portal users may read a revision / transmittal line
+         only when its parent is shared with them. -->
+    <record id="rule_portal_submittal_revision" model="ir.rule">
+        <field name="name">Portal: revisions of shared submittals only</field>
+        <field name="model_id" ref="cs_controls.model_cs_submittal_revision"/>
+        <field name="groups" eval="[(4, ref('base.group_portal'))]"/>
+        <field name="domain_force">[('submittal_id.cs_portal_partner_ids', 'in', [user.partner_id.id])]</field>
+        <field name="perm_read" eval="True"/>
+        <field name="perm_write" eval="False"/>
+        <field name="perm_create" eval="False"/>
+        <field name="perm_unlink" eval="False"/>
+    </record>
+    <record id="rule_portal_transmittal_line" model="ir.rule">
+        <field name="name">Portal: lines of shared transmittals only</field>
+        <field name="model_id" ref="cs_field.model_cs_transmittal_line"/>
+        <field name="groups" eval="[(4, ref('base.group_portal'))]"/>
+        <field name="domain_force">[('transmittal_id.cs_portal_partner_ids', 'in', [user.partner_id.id])]</field>
+        <field name="perm_read" eval="True"/>
+        <field name="perm_write" eval="False"/>
+        <field name="perm_create" eval="False"/>
+        <field name="perm_unlink" eval="False"/>
+    </record>
 </odoo>

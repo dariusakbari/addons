@@ -10,6 +10,7 @@
     "data": [
         "security/ir.model.access.csv",
         "security/cs_schedule_rules.xml",
+        "security/cs_company_rules.xml",
         "views/cs_delay_views.xml",
         "views/cs_project_schedule_views.xml",
         "views/cs_schedule_menus.xml",

@@ -247,10 +247,14 @@ class GteWorkerCert(models.Model):
 class ProjectProject(models.Model):
     _inherit = "project.project"
 
-    cs_budget_id = fields.Many2one("cs.project.budget",
-                                    compute="_compute_cs_budget")
-    cs_budget_total = fields.Monetary(compute="_compute_cs_budget",
-                                       currency_field="currency_id")
+    # Money fields: readable only by the groups that may see budgets
+    # (the compute reads the budget with sudo).
+    cs_budget_id = fields.Many2one(
+        "cs.project.budget", compute="_compute_cs_budget",
+        groups="cs_core.group_cs_pm,cs_core.group_cs_accounting")
+    cs_budget_total = fields.Monetary(
+        compute="_compute_cs_budget", currency_field="currency_id",
+        groups="cs_core.group_cs_pm,cs_core.group_cs_accounting")
     cs_contract_amount = fields.Monetary(
         string="Original Contract", currency_field="currency_id",
         help="Base contract value (net of sales tax), before change orders. "

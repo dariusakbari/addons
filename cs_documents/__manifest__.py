@@ -8,6 +8,7 @@
     "depends": ["cs_controls", "documents"],
     "data": [
         "security/ir.model.access.csv",
+        "security/cs_company_rules.xml",
         "views/cs_document_views.xml",
         "views/cs_drawing_views.xml",
         "report/cs_drawing_report.xml",

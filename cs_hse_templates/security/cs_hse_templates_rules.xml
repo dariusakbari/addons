@@ -6,7 +6,7 @@
         <field name="name">Safety Report: project members</field>
         <field name="model_id" ref="model_cs_safety_report"/>
         <field name="groups" eval="[(4, ref('cs_core.group_cs_field')), (4, ref('cs_core.group_cs_coordinator'))]"/>
-        <field name="domain_force">['|', ('project_id.privacy_visibility', '!=', 'followers'), ('project_id.message_partner_ids', 'in', [user.partner_id.id])]</field>
+        <field name="domain_force">['|', ('project_id.privacy_visibility', 'in', ['employees', 'portal']), ('project_id.message_partner_ids', 'in', [user.partner_id.id])]</field>
     </record>
     <record id="rule_safety_report_manager" model="ir.rule">
         <field name="name">Safety Report: managers all</field>

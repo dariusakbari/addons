@@ -104,43 +104,47 @@ class CsWeeklyDigest(models.AbstractModel):
     # ------------------------------------------------------------------ render
     @api.model
     def _digest_html(self, user, sections, projects):
+        """Render the digest. Every interpolated value goes through
+        ``Markup(...) % value``, which HTML-escapes plain strings, so text
+        typed by users (subjects, titles, names) can never inject markup."""
         today = fields.Date.context_today(self)
         total = sum(n for _t, n, _l in sections)
         parts = []
-        parts.append(
-            "<div style='font-family:Montserrat,Arial,sans-serif;color:#222;'>")
-        parts.append(
+        parts.append(Markup(
+            "<div style='font-family:Montserrat,Arial,sans-serif;color:#222;'>"))
+        parts.append(Markup(
             "<div style='background:%s;color:#fff;padding:14px 18px;"
             "border-radius:6px 6px 0 0;'>"
             "<h2 style='margin:0;'>Weekly Outstanding Items</h2>"
             "<div style='opacity:.9;font-size:13px;'>Week of %s · %s</div></div>"
-            % (BRAND_PRIMARY, today, user.name or ""))
-        parts.append("<div style='padding:16px 18px;'>")
+        ) % (BRAND_PRIMARY, str(today), user.name or ""))
+        parts.append(Markup("<div style='padding:16px 18px;'>"))
         if not total:
-            parts.append(
+            parts.append(Markup(
                 "<p style='font-size:15px;'>Nothing outstanding on your "
-                "projects this week. \U0001F389</p>")
+                "projects this week. \U0001F389</p>"))
         else:
-            parts.append(
-                "<p style='font-size:14px;color:#555;'>%d item(s) across %d "
+            parts.append(Markup(
+                "<p style='font-size:14px;color:#555;'>%s item(s) across %s "
                 "project(s). Full detail is in Odoo — this is your weekly "
-                "summary.</p>" % (total, len(projects)))
+                "summary.</p>") % (int(total), len(projects)))
             for title, n, lines in sections:
-                parts.append(
+                parts.append(Markup(
                     "<h3 style='color:%s;margin:16px 0 4px;border-bottom:"
-                    "2px solid %s;padding-bottom:3px;'>%s (%d)</h3>"
-                    % (BRAND_SECONDARY, BRAND_SECONDARY, title, n))
-                parts.append("<ul style='margin:4px 0;padding-left:20px;'>")
+                    "2px solid %s;padding-bottom:3px;'>%s (%s)</h3>"
+                ) % (BRAND_SECONDARY, BRAND_SECONDARY, title, int(n)))
+                parts.append(Markup("<ul style='margin:4px 0;padding-left:20px;'>"))
                 for ln in lines:
-                    parts.append("<li style='margin:2px 0;font-size:13px;'>"
-                                 "%s</li>" % (ln or ""))
-                parts.append("</ul>")
-        parts.append(
+                    parts.append(Markup(
+                        "<li style='margin:2px 0;font-size:13px;'>%s</li>"
+                    ) % (ln or ""))
+                parts.append(Markup("</ul>"))
+        parts.append(Markup(
             "<p style='margin-top:20px;font-size:11px;color:#999;'>"
             "You receive this weekly digest instead of per-item emails. "
-            "Real-time alerts still appear in Odoo.</p>")
-        parts.append("</div></div>")
-        return Markup("".join(parts))
+            "Real-time alerts still appear in Odoo.</p>"))
+        parts.append(Markup("</div></div>"))
+        return Markup("").join(parts)
 
     # ------------------------------------------------------------------ send
     @api.model

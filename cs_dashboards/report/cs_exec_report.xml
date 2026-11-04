@@ -36,7 +36,7 @@
                         </thead>
                         <tbody>
                             <t t-foreach="docs" t-as="doc">
-                                <t t-set="s" t-value="doc.cs_exec_summary()"/>
+                                <t t-set="s" t-value="doc._cs_exec_summary()"/>
                                 <tr>
                                     <td><span t-field="doc.name"/></td>
                                     <td class="text-end"><span t-esc="s['progress']"/>%</td>
@@ -47,8 +47,8 @@
                                     <td class="text-end"><span t-out="s['exposure']" t-options="{'widget': 'monetary', 'display_currency': s['currency']}"/></td>
                                     <td class="text-end"><span t-esc="s['deficiencies']"/></td>
                                     <td class="text-end"><span t-esc="s['incidents']"/></td>
-                                    <td class="text-end"><span t-out="s['budget']" t-options="{'widget': 'monetary', 'display_currency': s['currency']}"/></td>
-                                    <td class="text-end"><span t-out="s['forecast']" t-options="{'widget': 'monetary', 'display_currency': s['currency']}"/></td>
+                                    <td class="text-end"><span t-if="s['show_money']" t-out="s['budget']" t-options="{'widget': 'monetary', 'display_currency': s['currency']}"/><span t-else="">—</span></td>
+                                    <td class="text-end"><span t-if="s['show_money']" t-out="s['forecast']" t-options="{'widget': 'monetary', 'display_currency': s['currency']}"/><span t-else="">—</span></td>
                                 </tr>
                             </t>
                         </tbody>

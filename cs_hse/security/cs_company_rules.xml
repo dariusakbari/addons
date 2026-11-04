@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Multi-company isolation (global rules, apply to every user).
+         A record is visible only in the companies the user is allowed in
+         and has currently enabled; records without a company stay shared. -->
+    <record id="rule_cs_equipment_inspection_company" model="ir.rule">
+        <field name="name">cs.equipment.inspection: multi-company</field>
+        <field name="model_id" ref="model_cs_equipment_inspection"/>
+        <field name="domain_force">[('company_id', 'in', company_ids + [False])]</field>
+    </record>
+    <record id="rule_cs_flha_company" model="ir.rule">
+        <field name="name">cs.flha: multi-company</field>
+        <field name="model_id" ref="model_cs_flha"/>
+        <field name="domain_force">[('company_id', 'in', company_ids + [False])]</field>
+    </record>
+    <record id="rule_cs_incident_company" model="ir.rule">
+        <field name="name">cs.incident: multi-company</field>
+        <field name="model_id" ref="model_cs_incident"/>
+        <field name="domain_force">[('company_id', 'in', company_ids + [False])]</field>
+    </record>
+    <record id="rule_cs_risk_company" model="ir.rule">
+        <field name="name">cs.risk: multi-company</field>
+        <field name="model_id" ref="model_cs_risk"/>
+        <field name="domain_force">[('company_id', 'in', company_ids + [False])]</field>
+    </record>
+    <record id="rule_cs_toolbox_talk_company" model="ir.rule">
+        <field name="name">cs.toolbox.talk: multi-company</field>
+        <field name="model_id" ref="model_cs_toolbox_talk"/>
+        <field name="domain_force">[('company_id', 'in', company_ids + [False])]</field>
+    </record>
+    <record id="rule_cs_work_permit_company" model="ir.rule">
+        <field name="name">cs.work.permit: multi-company</field>
+        <field name="model_id" ref="model_cs_work_permit"/>
+        <field name="domain_force">[('company_id', 'in', company_ids + [False])]</field>
+    </record>
+</odoo>

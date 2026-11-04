@@ -33,7 +33,38 @@
         </html>
     </template>
 
-    <!-- Shown by /safety/new when a QR carries a project that no longer exists. -->
+    <!-- Shown by /safety/new for a QR that carries a project: the report is
+         only created when the worker presses Start (POST + CSRF token). -->
+    <template id="safety_start" name="Safety: start report">
+        <html>
+            <head>
+                <title>Start safety report</title>
+                <meta name="viewport" content="width=device-width, initial-scale=1"/>
+                <style>
+                    body { font-family: Arial, sans-serif; margin: 0; padding: 24px;
+                           color: #1f2937; background: #f7f8fa; }
+                    h2 { margin: 0 0 4px; }
+                    .sub { color: #6b7280; margin: 0 0 20px; }
+                    button { display: block; width: 100%; padding: 16px; font-size: 18px;
+                             font-weight: 600; color: #fff; background: #0f766e;
+                             border: 0; border-radius: 8px; }
+                </style>
+            </head>
+            <body>
+                <h2><t t-esc="template.name"/></h2>
+                <p class="sub">Project: <t t-esc="project.display_name"/></p>
+                <form method="post" action="/safety/start">
+                    <input type="hidden" name="csrf_token" t-att-value="request.csrf_token()"/>
+                    <input type="hidden" name="template_id" t-att-value="template.id"/>
+                    <input type="hidden" name="project_id" t-att-value="project.id"/>
+                    <button type="submit">Start report</button>
+                </form>
+            </body>
+        </html>
+    </template>
+
+    <!-- Shown by /safety/new when a QR carries a project that no longer exists
+         or that the user may not see. -->
     <template id="safety_qr_invalid" name="Safety: invalid QR project">
         <html>
             <head>
@@ -49,7 +80,8 @@
             <body>
                 <h2>This QR is out of date</h2>
                 <p>The project on this <t t-esc="template.name"/> poster no longer
-                   exists. Ask your supervisor for an updated QR poster.</p>
+                   exists or is not available to you. Ask your supervisor for an
+                   updated QR poster.</p>
             </body>
         </html>
     </template>
