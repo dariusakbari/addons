@@ -21,4 +21,40 @@
         font-size: 15px; color: #6b7280;
         white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
+
+    .o_cs_home {
+        margin: 0 0 16px;
+        .o_cs_home_quick {
+            display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 8px; margin-bottom: 14px;
+            @media (min-width: 768px) {
+                grid-template-columns: repeat(4, minmax(0, 180px));
+            }
+            .o_cs_big {
+                min-height: 48px; font-size: 15px; font-weight: 600;
+                display: inline-flex; align-items: center; justify-content: center;
+                gap: 8px; white-space: nowrap;
+            }
+        }
+        .o_cs_home_label {
+            font-size: 12px; font-weight: 600; color: #6b7280;
+            text-transform: uppercase; letter-spacing: .06em; margin-bottom: 6px;
+        }
+        .o_cs_home_tiles {
+            display: flex; flex-direction: column; gap: 6px;
+            @media (min-width: 768px) { flex-direction: row; flex-wrap: wrap; }
+        }
+        .o_cs_tile {
+            display: flex; align-items: center; gap: 10px;
+            min-height: 44px; padding: 6px 12px; text-align: left;
+            border: 1px solid #e2e5e9; border-radius: 8px; background: #fff;
+            cursor: pointer;
+            .o_cs_tile_val { font-size: 20px; font-weight: 700; min-width: 28px; }
+            .o_cs_tile_lbl { font-size: 14px; color: #374151; }
+            &:hover { filter: brightness(.98); }
+        }
+        .o_cs_tile_red { background: #fdecec; border-color: #f4c7c7; .o_cs_tile_val { color: #c02a37; } }
+        .o_cs_tile_amber { background: #fff5e5; border-color: #f3dcae; .o_cs_tile_val { color: #9a6b00; } }
+        .o_cs_allclear { font-size: 14px; color: #1d6f4f; padding: 4px 0; }
+    }
 }

@@ -35,6 +35,38 @@
             </xpath>
             <xpath expr="//div[hasclass('oe_title')]" position="after">
                 <div class="o_cs_proj_client" invisible="is_template or not cs_client_name"><field name="cs_client_name"/></div>
+                <!-- Project home: quick-create first (thumb-sized), then only
+                     what needs attention. Tiles with 0 are hidden. -->
+                <div class="o_cs_home" invisible="is_template or not id">
+                    <div class="o_cs_home_quick">
+                        <button name="action_cs_new_daily_log" type="object" class="btn btn-primary o_cs_big" icon="fa-calendar-check-o" string="Daily log"/>
+                        <button name="action_cs_new_rfi" type="object" class="btn btn-secondary o_cs_big" icon="fa-question-circle" string="RFI" groups="cs_core.group_cs_coordinator"/>
+                        <button name="action_cs_new_flha" type="object" class="btn btn-secondary o_cs_big" icon="fa-shield" string="FLHA"/>
+                        <button name="action_cs_new_punch" type="object" class="btn btn-secondary o_cs_big" icon="fa-wrench" string="Deficiency"/>
+                    </div>
+                    <div class="o_cs_home_label">Needs attention</div>
+                    <div class="o_cs_home_tiles">
+                        <button name="action_cs_open_rfi_overdue" type="object" class="o_cs_tile o_cs_tile_red" invisible="not cs_rfi_overdue_count" groups="cs_core.group_cs_coordinator">
+                            <field name="cs_rfi_overdue_count" class="o_cs_tile_val"/><span class="o_cs_tile_lbl">RFIs overdue</span>
+                        </button>
+                        <button name="action_cs_open_sub_overdue" type="object" class="o_cs_tile o_cs_tile_red" invisible="not cs_sub_overdue_count" groups="cs_core.group_cs_coordinator">
+                            <field name="cs_sub_overdue_count" class="o_cs_tile_val"/><span class="o_cs_tile_lbl">Submittals overdue</span>
+                        </button>
+                        <button name="action_cs_open_co_awaiting" type="object" class="o_cs_tile o_cs_tile_amber" invisible="not cs_co_awaiting_count" groups="cs_core.group_cs_coordinator,cs_core.group_cs_estimator">
+                            <field name="cs_co_awaiting_count" class="o_cs_tile_val"/><span class="o_cs_tile_lbl">Changes awaiting client</span>
+                        </button>
+                        <button name="action_cs_open_si_open" type="object" class="o_cs_tile o_cs_tile_amber" invisible="not cs_si_open_count" groups="cs_core.group_cs_coordinator,cs_core.group_cs_field">
+                            <field name="cs_si_open_count" class="o_cs_tile_val"/><span class="o_cs_tile_lbl">Field memos not acknowledged</span>
+                        </button>
+                        <button name="action_cs_open_punch_open" type="object" class="o_cs_tile o_cs_tile_amber" invisible="not cs_punch_open_count">
+                            <field name="cs_punch_open_count" class="o_cs_tile_val"/><span class="o_cs_tile_lbl">Open deficiencies</span>
+                        </button>
+                        <button name="action_cs_open_incident_open" type="object" class="o_cs_tile o_cs_tile_red" invisible="not cs_incident_open_count">
+                            <field name="cs_incident_open_count" class="o_cs_tile_val"/><span class="o_cs_tile_lbl">Open incidents</span>
+                        </button>
+                        <div class="o_cs_allclear" invisible="cs_attention_count"><i class="fa fa-check-circle me-1"/>Nothing overdue on this job</div>
+                    </div>
+                </div>
             </xpath>
             <xpath expr="//div[@name='button_box']" position="inside">
                 <button name="action_view_communications" type="object"
