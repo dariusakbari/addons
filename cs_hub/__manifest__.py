@@ -8,6 +8,7 @@
     "depends": ["cs_controls", "cs_field", "cs_hse", "cs_schedule", "cs_commercial"],
     "data": [
         "views/project_hub_views.xml",
+        "views/cs_hub_menus.xml",
     ],
     "assets": {
         "web.assets_backend": [

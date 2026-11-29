@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- A direct way into a job from the Construction app: Projects first,
+         opening a project lands on its home. Only adds a menu this module
+         owns; other modules' menus are left as they are. -->
+    <menuitem id="menu_cs_hub_projects" name="Projects"
+              parent="cs_controls.menu_cs_root"
+              action="project.open_view_project_all"
+              sequence="1" groups="cs_core.group_cs_coordinator"/>
+</odoo>
