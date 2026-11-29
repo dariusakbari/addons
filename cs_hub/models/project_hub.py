@@ -23,6 +23,14 @@ class ProjectProject(models.Model):
                                        string="Look-Ahead Plans")
     cs_delay_ids = fields.One2many("cs.delay.event", "project_id",
                                    string="Delay Events")
+    cs_punch_ids = fields.One2many("cs.punch.item", "project_id",
+                                   string="Deficiencies")
+    cs_inspection_ids = fields.One2many("cs.inspection", "project_id",
+                                        string="Inspections")
+    cs_tbt_ids = fields.One2many("cs.toolbox.talk", "project_id",
+                                 string="Toolbox Talks")
+    cs_permit_ids = fields.One2many("cs.work.permit", "project_id",
+                                    string="Work Permits")
     cs_message_count = fields.Integer(
         string="Communications", compute="_compute_cs_message_count")
 

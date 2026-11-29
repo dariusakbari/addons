@@ -39,10 +39,10 @@
                      what needs attention. Tiles with 0 are hidden. -->
                 <div class="o_cs_home" invisible="is_template or not id">
                     <div class="o_cs_home_quick">
-                        <button name="action_cs_new_daily_log" type="object" class="btn btn-primary o_cs_big" icon="fa-calendar-check-o" string="Daily log"/>
+                        <button name="action_cs_new_daily_log" type="object" groups="cs_core.group_cs_field" class="btn btn-primary o_cs_big" icon="fa-calendar-check-o" string="Daily log"/>
                         <button name="action_cs_new_rfi" type="object" class="btn btn-secondary o_cs_big" icon="fa-question-circle" string="RFI" groups="cs_core.group_cs_coordinator"/>
-                        <button name="action_cs_new_flha" type="object" class="btn btn-secondary o_cs_big" icon="fa-shield" string="FLHA"/>
-                        <button name="action_cs_new_punch" type="object" class="btn btn-secondary o_cs_big" icon="fa-wrench" string="Deficiency"/>
+                        <button name="action_cs_new_flha" type="object" groups="cs_core.group_cs_field" class="btn btn-secondary o_cs_big" icon="fa-shield" string="FLHA"/>
+                        <button name="action_cs_new_punch" type="object" groups="cs_core.group_cs_field" class="btn btn-secondary o_cs_big" icon="fa-wrench" string="Deficiency"/>
                     </div>
                     <div class="o_cs_home_label">Needs attention</div>
                     <div class="o_cs_home_tiles">
@@ -81,111 +81,99 @@
             <xpath expr="//field[@name='label_tasks']" position="attributes">
                 <attribute name="string">Task Label</attribute>
             </xpath>
-            <xpath expr="//notebook" position="inside">
-                <page string="RFIs" name="cs_rfis" groups="cs_core.group_cs_coordinator">
-                    <field name="cs_rfi_ids" context="{'default_project_id': id}">
-                        <list decoration-danger="is_overdue">
-                            <field name="name"/>
-                            <field name="subject"/>
-                            <field name="addressed_to_id"/>
-                            <field name="date_required"/>
-                            <field name="is_overdue" column_invisible="1"/>
-                            <field name="state" widget="badge"/>
-                        </list>
-                    </field>
+            <!-- Construction sections, before the core Description / Settings
+                 tabs so the first tab is Controls. Each section stacks its
+                 registers; on phones every register shows as cards. -->
+            <xpath expr="//notebook/page[@name='description']" position="before">
+                <page string="Controls" name="cs_controls" groups="cs_core.group_cs_coordinator,cs_core.group_cs_estimator">
+                    <div class="o_cs_sec" groups="cs_core.group_cs_coordinator">
+                        <div class="o_cs_sec_title">RFIs</div>
+                        <field name="cs_rfi_ids" nolabel="1" context="{'default_project_id': id}">
+                            <list decoration-danger="is_overdue"><field name="name"/><field name="subject"/><field name="addressed_to_id" optional="show"/><field name="date_required"/><field name="is_overdue" column_invisible="1"/><field name="state" widget="badge"/></list>
+                            <kanban class="o_cs_sub_kanban"><templates><t t-name="card"><div class="d-flex align-items-center gap-2"><field name="name" class="fw-bold"/><field name="state" widget="badge" class="ms-auto"/></div><field name="subject" class="text-truncate"/><div class="text-muted small"><field name="date_required"/></div><field name="is_overdue" invisible="1"/></t></templates></kanban>
+                        </field>
+                    </div>
+                    <div class="o_cs_sec" groups="cs_core.group_cs_coordinator">
+                        <div class="o_cs_sec_title">Submittals</div>
+                        <field name="cs_submittal_ids" nolabel="1" context="{'default_project_id': id}">
+                            <list><field name="name"/><field name="title"/><field name="spec_section" optional="show"/><field name="current_revision" optional="show"/><field name="date_required_onsite"/><field name="state" widget="badge"/></list>
+                            <kanban class="o_cs_sub_kanban"><templates><t t-name="card"><div class="d-flex align-items-center gap-2"><field name="name" class="fw-bold"/><field name="state" widget="badge" class="ms-auto"/></div><field name="title" class="text-truncate"/><div class="text-muted small text-truncate"><field name="spec_section"/></div><div class="text-muted small"><field name="date_required_onsite"/></div></t></templates></kanban>
+                        </field>
+                    </div>
+                    <div class="o_cs_sec" groups="cs_core.group_cs_coordinator,cs_core.group_cs_estimator">
+                        <div class="o_cs_sec_title">Change orders</div>
+                        <field name="cs_co_ids" nolabel="1" context="{'default_project_id': id}">
+                            <list><field name="name"/><field name="title"/><field name="amount_proposed" sum="Proposed"/><field name="amount_approved" sum="Approved"/><field name="exposure" sum="Exposure" optional="show"/><field name="state" widget="badge"/></list>
+                            <kanban class="o_cs_sub_kanban"><templates><t t-name="card"><div class="d-flex align-items-center gap-2"><field name="name" class="fw-bold"/><field name="state" widget="badge" class="ms-auto"/></div><field name="title" class="text-truncate"/></t></templates></kanban>
+                        </field>
+                    </div>
                 </page>
-                <page string="Change Orders" name="cs_cos" groups="cs_core.group_cs_coordinator,cs_core.group_cs_estimator">
-                    <field name="cs_co_ids" context="{'default_project_id': id}">
-                        <list>
-                            <field name="name"/>
-                            <field name="title"/>
-                            <field name="amount_proposed" sum="Proposed"/>
-                            <field name="amount_approved" sum="Approved"/>
-                            <field name="exposure" sum="Exposure"/>
-                            <field name="state" widget="badge"/>
-                        </list>
-                    </field>
-                </page>
-                <page string="Submittals" name="cs_submittals" groups="cs_core.group_cs_coordinator">
-                    <field name="cs_submittal_ids" context="{'default_project_id': id}">
-                        <list>
-                            <field name="name"/>
-                            <field name="title"/>
-                            <field name="spec_section"/>
-                            <field name="current_revision"/>
-                            <field name="date_required_onsite"/>
-                            <field name="state" widget="badge"/>
-                        </list>
-                    </field>
-                </page>
-                <page string="Field &amp; Safety" name="cs_field_safety">
-                    <group string="Daily Site Logs">
+                <page string="Field" name="cs_field" groups="cs_core.group_cs_field">
+                    <div class="o_cs_sec">
+                        <div class="o_cs_sec_title">Daily logs</div>
                         <field name="cs_dsl_ids" nolabel="1" context="{'default_project_id': id}">
-                            <list>
-                                <field name="name"/>
-                                <field name="date"/>
-                                <field name="foreman_id"/>
-                                <field name="total_hours"/>
-                                <field name="state" widget="badge"/>
-                            </list>
+                            <list><field name="name"/><field name="date"/><field name="foreman_id" optional="show"/><field name="total_hours"/><field name="state" widget="badge"/></list>
+                            <kanban class="o_cs_sub_kanban"><templates><t t-name="card"><div class="d-flex align-items-center gap-2"><field name="name" class="fw-bold"/><field name="state" widget="badge" class="ms-auto"/></div><field name="date" class="text-truncate"/><div class="text-muted small text-truncate"><field name="foreman_id"/></div><div class="text-muted small"><field name="total_hours"/> h</div></t></templates></kanban>
                         </field>
-                    </group>
-                    <group string="FLHAs">
-                        <field name="cs_flha_ids" nolabel="1" context="{'default_project_id': id}">
-                            <list>
-                                <field name="name"/>
-                                <field name="date"/>
-                                <field name="foreman_id"/>
-                                <field name="overall_risk" widget="badge"/>
-                                <field name="state" widget="badge"/>
-                            </list>
+                    </div>
+                    <div class="o_cs_sec">
+                        <div class="o_cs_sec_title">Field memos</div>
+                        <field name="cs_si_ids" nolabel="1" context="{'default_project_id': id}">
+                            <list decoration-info="state == 'issued'" decoration-muted="state in ('closed','cancelled')"><field name="name"/><field name="title"/><field name="issued_to_id" optional="show"/><field name="date_issued" optional="show"/><field name="required_by"/><field name="state" widget="badge"/></list>
+                            <kanban class="o_cs_sub_kanban"><templates><t t-name="card"><div class="d-flex align-items-center gap-2"><field name="name" class="fw-bold"/><field name="state" widget="badge" class="ms-auto"/></div><field name="title" class="text-truncate"/><div class="text-muted small text-truncate"><field name="issued_to_id"/></div><div class="text-muted small"><field name="required_by"/></div></t></templates></kanban>
                         </field>
-                    </group>
-                    <group string="Incidents">
-                        <field name="cs_incident_ids" nolabel="1" context="{'default_project_id': id}">
-                            <list>
-                                <field name="name"/>
-                                <field name="date"/>
-                                <field name="incident_type"/>
-                                <field name="severity" widget="badge"/>
-                                <field name="state" widget="badge"/>
-                            </list>
+                    </div>
+                    <div class="o_cs_sec">
+                        <div class="o_cs_sec_title">Deficiencies</div>
+                        <field name="cs_punch_ids" nolabel="1" context="{'default_project_id': id}">
+                            <list><field name="name"/><field name="description"/><field name="location" optional="show"/><field name="date_required"/><field name="state" widget="badge"/></list>
+                            <kanban class="o_cs_sub_kanban"><templates><t t-name="card"><div class="d-flex align-items-center gap-2"><field name="name" class="fw-bold"/><field name="state" widget="badge" class="ms-auto"/></div><field name="description" class="text-truncate"/><div class="text-muted small text-truncate"><field name="location"/></div><div class="text-muted small"><field name="date_required"/></div></t></templates></kanban>
                         </field>
-                    </group>
-                    <group string="NCRs">
+                    </div>
+                    <div class="o_cs_sec">
+                        <div class="o_cs_sec_title">Inspections</div>
+                        <field name="cs_inspection_ids" nolabel="1" context="{'default_project_id': id}">
+                            <list><field name="name"/><field name="inspection_type"/><field name="date"/><field name="inspector_id" optional="show"/><field name="state" widget="badge"/></list>
+                            <kanban class="o_cs_sub_kanban"><templates><t t-name="card"><div class="d-flex align-items-center gap-2"><field name="name" class="fw-bold"/><field name="state" widget="badge" class="ms-auto"/></div><field name="inspection_type" class="text-truncate"/><div class="text-muted small text-truncate"><field name="inspector_id"/></div><div class="text-muted small"><field name="date"/></div></t></templates></kanban>
+                        </field>
+                    </div>
+                    <div class="o_cs_sec">
+                        <div class="o_cs_sec_title">NCRs</div>
                         <field name="cs_ncr_ids" nolabel="1" context="{'default_project_id': id}">
-                            <list>
-                                <field name="name"/>
-                                <field name="date"/>
-                                <field name="severity"/>
-                                <field name="assigned_to_id"/>
-                                <field name="state" widget="badge"/>
-                            </list>
+                            <list><field name="name"/><field name="date"/><field name="severity"/><field name="assigned_to_id" optional="show"/><field name="state" widget="badge"/></list>
+                            <kanban class="o_cs_sub_kanban"><templates><t t-name="card"><div class="d-flex align-items-center gap-2"><field name="name" class="fw-bold"/><field name="state" widget="badge" class="ms-auto"/></div><field name="severity" class="text-truncate"/><div class="text-muted small text-truncate"><field name="assigned_to_id"/></div><div class="text-muted small"><field name="date"/></div></t></templates></kanban>
                         </field>
-                    </group>
+                    </div>
                 </page>
-                <page string="Field Memos" name="cs_field_memos" groups="cs_core.group_cs_coordinator,cs_core.group_cs_field">
-                    <field name="cs_si_ids" context="{'default_project_id': id}">
-                        <list decoration-info="state == 'issued'" decoration-muted="state in ('closed','cancelled')">
-                            <field name="name"/>
-                            <field name="title"/>
-                            <field name="issued_to_id"/>
-                            <field name="date_issued"/>
-                            <field name="required_by"/>
-                            <field name="state" widget="badge"/>
-                        </list>
-                    </field>
-                </page>
-                <page string="Meetings" name="cs_meetings" groups="cs_core.group_cs_coordinator">
-                    <field name="cs_meeting_ids" context="{'default_project_id': id}">
-                        <list>
-                            <field name="name"/>
-                            <field name="meeting_type"/>
-                            <field name="date"/>
-                            <field name="chair_id"/>
-                            <field name="state" widget="badge"/>
-                        </list>
-                    </field>
+                <page string="Safety" name="cs_safety" groups="cs_core.group_cs_field">
+                    <div class="o_cs_sec">
+                        <div class="o_cs_sec_title">FLHAs</div>
+                        <field name="cs_flha_ids" nolabel="1" context="{'default_project_id': id}">
+                            <list><field name="name"/><field name="date"/><field name="foreman_id" optional="show"/><field name="overall_risk" widget="badge"/><field name="state" widget="badge"/></list>
+                            <kanban class="o_cs_sub_kanban"><templates><t t-name="card"><div class="d-flex align-items-center gap-2"><field name="name" class="fw-bold"/><field name="state" widget="badge" class="ms-auto"/></div><field name="date" class="text-truncate"/><div class="text-muted small text-truncate"><field name="foreman_id"/></div><div class="text-muted small"><field name="overall_risk"/></div></t></templates></kanban>
+                        </field>
+                    </div>
+                    <div class="o_cs_sec">
+                        <div class="o_cs_sec_title">Toolbox talks</div>
+                        <field name="cs_tbt_ids" nolabel="1" context="{'default_project_id': id}">
+                            <list><field name="name"/><field name="topic"/><field name="date"/><field name="presenter_id" optional="show"/><field name="state" widget="badge"/></list>
+                            <kanban class="o_cs_sub_kanban"><templates><t t-name="card"><div class="d-flex align-items-center gap-2"><field name="name" class="fw-bold"/><field name="state" widget="badge" class="ms-auto"/></div><field name="topic" class="text-truncate"/><div class="text-muted small text-truncate"><field name="presenter_id"/></div><div class="text-muted small"><field name="date"/></div></t></templates></kanban>
+                        </field>
+                    </div>
+                    <div class="o_cs_sec">
+                        <div class="o_cs_sec_title">Incidents</div>
+                        <field name="cs_incident_ids" nolabel="1" context="{'default_project_id': id}">
+                            <list><field name="name"/><field name="date"/><field name="incident_type"/><field name="severity" widget="badge"/><field name="state" widget="badge"/></list>
+                            <kanban class="o_cs_sub_kanban"><templates><t t-name="card"><div class="d-flex align-items-center gap-2"><field name="name" class="fw-bold"/><field name="state" widget="badge" class="ms-auto"/></div><field name="incident_type" class="text-truncate"/><div class="text-muted small text-truncate"><field name="severity"/></div><div class="text-muted small"><field name="date"/></div></t></templates></kanban>
+                        </field>
+                    </div>
+                    <div class="o_cs_sec">
+                        <div class="o_cs_sec_title">Work permits</div>
+                        <field name="cs_permit_ids" nolabel="1" context="{'default_project_id': id}">
+                            <list><field name="name"/><field name="permit_type"/><field name="valid_from"/><field name="valid_to"/><field name="state" widget="badge"/></list>
+                            <kanban class="o_cs_sub_kanban"><templates><t t-name="card"><div class="d-flex align-items-center gap-2"><field name="name" class="fw-bold"/><field name="state" widget="badge" class="ms-auto"/></div><field name="permit_type" class="text-truncate"/><div class="text-muted small"><field name="valid_to"/></div></t></templates></kanban>
+                        </field>
+                    </div>
                 </page>
                 <page string="Schedule" name="cs_schedule" groups="cs_core.group_cs_coordinator">
                     <group>
@@ -199,31 +187,82 @@
                             <field name="cs_schedule_impact_days"/>
                         </group>
                     </group>
-                    <group string="Look-Ahead Plans">
+                    <div class="o_cs_sec">
+                        <div class="o_cs_sec_title">Look-ahead plans</div>
                         <field name="cs_lookahead_ids" nolabel="1" context="{'default_project_id': id}">
-                            <list>
-                                <field name="name"/>
-                                <field name="week_start"/>
-                                <field name="horizon"/>
-                                <field name="activity_count"/>
-                                <field name="state" widget="badge"/>
-                            </list>
+                            <list><field name="name"/><field name="week_start"/><field name="horizon"/><field name="activity_count"/><field name="state" widget="badge"/></list>
+                            <kanban class="o_cs_sub_kanban"><templates><t t-name="card"><div class="d-flex align-items-center gap-2"><field name="name" class="fw-bold"/><field name="state" widget="badge" class="ms-auto"/></div><field name="week_start" class="text-truncate"/><div class="text-muted small text-truncate"><field name="horizon"/></div><div class="text-muted small"><field name="activity_count"/> activities</div></t></templates></kanban>
                         </field>
-                    </group>
-                    <group string="Delay Events">
+                    </div>
+                    <div class="o_cs_sec">
+                        <div class="o_cs_sec_title">Delay events</div>
                         <field name="cs_delay_ids" nolabel="1" context="{'default_project_id': id}">
-                            <list decoration-danger="notice_overdue or days_impact >= 5">
-                                <field name="notice_overdue" column_invisible="1"/>
-                                <field name="name"/>
-                                <field name="date"/>
-                                <field name="cause"/>
-                                <field name="days_impact" sum="Days"/>
-                                <field name="liable_party" optional="show"/>
-                                <field name="state" widget="badge"/>
-                            </list>
+                            <list decoration-danger="notice_overdue or days_impact &gt;= 5"><field name="notice_overdue" column_invisible="1"/><field name="name"/><field name="date"/><field name="cause"/><field name="days_impact" sum="Days"/><field name="liable_party" optional="show"/><field name="state" widget="badge"/></list>
+                            <kanban class="o_cs_sub_kanban"><templates><t t-name="card"><div class="d-flex align-items-center gap-2"><field name="name" class="fw-bold"/><field name="state" widget="badge" class="ms-auto"/></div><field name="cause" class="text-truncate"/><div class="text-muted small text-truncate"><field name="date"/></div><div class="text-muted small"><field name="days_impact"/> days impact</div></t></templates></kanban>
                         </field>
-                    </group>
+                    </div>
+                    <div class="o_cs_sec">
+                        <div class="o_cs_sec_title">Meetings</div>
+                        <field name="cs_meeting_ids" nolabel="1" context="{'default_project_id': id}">
+                            <list><field name="name"/><field name="meeting_type"/><field name="date"/><field name="chair_id" optional="show"/><field name="state" widget="badge"/></list>
+                            <kanban class="o_cs_sub_kanban"><templates><t t-name="card"><div class="d-flex align-items-center gap-2"><field name="name" class="fw-bold"/><field name="state" widget="badge" class="ms-auto"/></div><field name="meeting_type" class="text-truncate"/><div class="text-muted small text-truncate"><field name="chair_id"/></div><div class="text-muted small"><field name="date"/></div></t></templates></kanban>
+                        </field>
+                    </div>
                 </page>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- Applied after every other project form extension (priority 99), so
+         the buttons and the Commercial group added by other modules exist. -->
+    <record id="view_project_form_cs_hub_sections" model="ir.ui.view">
+        <field name="name">project.project.form.cs.hub.sections</field>
+        <field name="model">project.project</field>
+        <field name="inherit_id" ref="project.edit_project"/>
+        <field name="priority">99</field>
+        <field name="arch" type="xml">
+            <!-- These registers now live in the sections above; drop the
+                 duplicate smart buttons. -->
+            <xpath expr="//button[@name='action_view_cs_rfis']" position="attributes">
+                <attribute name="invisible">1</attribute>
+            </xpath>
+            <xpath expr="//button[@name='action_view_cs_cos']" position="attributes">
+                <attribute name="invisible">1</attribute>
+            </xpath>
+            <xpath expr="//button[@name='action_view_cs_submittals']" position="attributes">
+                <attribute name="invisible">1</attribute>
+            </xpath>
+            <xpath expr="//button[@name='action_view_cs_dsls']" position="attributes">
+                <attribute name="invisible">1</attribute>
+            </xpath>
+            <xpath expr="//button[@name='action_view_cs_flhas']" position="attributes">
+                <attribute name="invisible">1</attribute>
+            </xpath>
+            <xpath expr="//button[@name='action_view_cs_tbts']" position="attributes">
+                <attribute name="invisible">1</attribute>
+            </xpath>
+            <xpath expr="//button[@name='action_view_cs_incidents']" position="attributes">
+                <attribute name="invisible">1</attribute>
+            </xpath>
+            <xpath expr="//button[@name='action_view_cs_delays']" position="attributes">
+                <attribute name="invisible">1</attribute>
+            </xpath>
+            <!-- Contract figures off the first screen, into a Money tab after
+                 Schedule. Kept in this view (not the one above) so rolling
+                 back to an older cs_hub never leaves a dangling reference. -->
+            <xpath expr="//notebook/page[@name='description']" position="before">
+                <page string="Money" name="cs_money" groups="cs_core.group_cs_pm,cs_core.group_cs_accounting"/>
+            </xpath>
+            <xpath expr="//page[@name='cs_money']" position="inside">
+                <xpath expr="//group[@name='cs_commercial']" position="move"/>
+            </xpath>
+            <!-- Task label is a setting; keep the top group short. -->
+            <xpath expr="//page[@name='settings']/group[1]/group[1]" position="inside">
+                <xpath expr="//sheet/group//field[@name='label_tasks']" position="move"/>
+            </xpath>
+            <!-- Schedule impact is shown in Schedule; keep the top group short. -->
+            <xpath expr="//field[@name='tag_ids']/following-sibling::field[@name='cs_schedule_impact_days']" position="attributes">
+                <attribute name="invisible">1</attribute>
             </xpath>
         </field>
     </record>

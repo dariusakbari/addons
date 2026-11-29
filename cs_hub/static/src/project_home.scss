@@ -57,4 +57,17 @@
         .o_cs_tile_amber { background: #fff5e5; border-color: #f3dcae; .o_cs_tile_val { color: #9a6b00; } }
         .o_cs_allclear { font-size: 14px; color: #1d6f4f; padding: 4px 0; }
     }
+
+    // Sections: every tab visible at once (tabs wrap instead of scrolling
+    // sideways), registers stacked with a small heading.
+    .o_notebook_headers {
+        overflow: visible !important;
+        .nav { flex-wrap: wrap !important; }
+    }
+    .o_cs_sec { margin-bottom: 18px; }
+    .o_cs_sec_title {
+        font-size: 12px; font-weight: 600; color: #6b7280;
+        text-transform: uppercase; letter-spacing: .06em; margin: 4px 0 6px;
+        padding-top: 4px; position: relative; z-index: 2;
+    }
 }
