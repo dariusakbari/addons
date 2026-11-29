@@ -17,16 +17,23 @@
             <div t-else="" class="o_cs_wrap">
                 <t t-foreach="state.projects" t-as="proj" t-key="proj.project_id">
                     <div class="o_cs_card">
-                        <!-- header (click to open the project dashboard) -->
-                        <div class="o_cs_card_head" t-on-click="() => this.openProject(proj.project_id)" title="Open project dashboard">
-                            <span class="o_cs_code" t-esc="proj.code"/>
-                            <span class="o_cs_pname" t-esc="proj.name"/>
-                            <span t-if="proj.partner" class="o_cs_partner" t-esc="'· ' + proj.partner"/>
-                            <span class="o_cs_tags">
-                                <t t-foreach="proj.tags" t-as="tag" t-key="tag_index">
-                                    <span class="o_cs_tag" t-esc="tag"/>
-                                </t>
-                            </span>
+                        <!-- header (click to open the project). Mobile-first:
+                             row 1 = SO / job number + tags, row 2 = site name,
+                             row 3 = client. Same stacked layout on desktop. -->
+                        <div class="o_cs_card_head" t-on-click="() => this.openProject(proj.project_id)"
+                             t-att-title="(proj.title or proj.name) + (proj.partner ? ' · ' + proj.partner : '')">
+                            <div class="o_cs_head_row">
+                                <span t-if="proj.badge" class="o_cs_code" t-esc="proj.badge"/>
+                                <span t-if="proj.job_code" class="o_cs_jobcode" t-esc="'Job ' + proj.job_code"/>
+                                <span t-if="proj.tags.length" class="o_cs_tags">
+                                    <t t-foreach="proj.tags" t-as="tag" t-key="tag_index">
+                                        <span class="o_cs_tag" t-esc="tag"/>
+                                    </t>
+                                </span>
+                            </div>
+                            <div t-if="proj.title" class="o_cs_pname" t-esc="proj.title"/>
+                            <div t-else="" class="o_cs_pname o_cs_pname_missing">No site name yet</div>
+                            <div t-if="proj.partner" class="o_cs_partner" t-esc="proj.partner"/>
                         </div>
 
                         <!-- progress -->

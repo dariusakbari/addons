@@ -153,6 +153,42 @@ class CsDashboard(models.AbstractModel):
         }
 
     @api.model
+    def _card_header(self, project, template_codes=()):
+        """Badge / title / secondary code for a project card header.
+
+        Badge: the sales order number when the job came from (or is linked
+        to) a sales order, otherwise the project code. Title: the project
+        name without the sales order number in it, so "406 Pritchard Unit 8 -
+        S00031" reads "406 Pritchard Unit 8" next to an S00031 badge. A name
+        that is only the SO number gives an empty title (the card shows a
+        "no site name yet" hint). Secondary code: the project code, when it
+        is a real job number (not a template code such as TMPL) and differs
+        from the badge. Display only; nothing is written.
+        """
+        # sudo: the SO number is shown to users without Sales access, the
+        # same way the board already finds SO-linked jobs with sudo.
+        so = project.sudo().sale_order_id \
+            if "sale_order_id" in project._fields else False
+        if not so and "reinvoiced_sale_order_id" in project._fields:
+            so = project.sudo().reinvoiced_sale_order_id
+        so_name = so.name if so else ""
+        name = project.name or ""
+        code = project.cs_code or ""
+        if code in template_codes:
+            code = ""
+        title = name
+        if so_name:
+            title = " - ".join(part for part in (
+                s.strip() for s in name.split(" - ")) if part != so_name)
+        badge = so_name or code
+        return {
+            "so_name": so_name,
+            "badge": badge,
+            "title": title,
+            "job_code": code if code and code != badge else "",
+        }
+
+    @api.model
     def get_project_kpis(self):
         """One card per construction project: progress + grouped metric
         sections (RFIs, Submittals & changes, Field & safety) with urgency
@@ -292,6 +328,13 @@ class CsDashboard(models.AbstractModel):
 
         def tone(v, base):
             return base if v else "muted"
+
+        # Codes that belong to project templates (e.g. "TMPL"): a job copied
+        # from a template inherits that code, so it must not be shown as the
+        # job's own number on the card.
+        template_codes = set(self.env["project.project"].sudo().with_context(
+            active_test=False).search([("is_template", "=", True)]).mapped(
+                "cs_code")) - {False, ""}
 
         result = []
         for p in projects:
@@ -440,6 +483,7 @@ class CsDashboard(models.AbstractModel):
                 "project_id": pid,
                 "code": p.cs_code or "",
                 "name": p.name or "",
+                **self._card_header(p, template_codes),
                 "partner": p.partner_id.name or "",
                 "tags": p.tag_ids.mapped("name"),
                 "progress": pct,
