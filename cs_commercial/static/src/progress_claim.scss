@@ -47,3 +47,27 @@
     .o_cs_claim_note textarea { min-height: 56px; }
 }
 .modal-footer .o_cs_claim_send { min-height: 44px; }
+
+// Phone: keep the form, the change-order table and the footer off the screen edge.
+@media (max-width: 767.98px) {
+    .o_cs_claim .o_form_renderer {
+        padding-left: 24px;
+        padding-right: 24px;
+    }
+    .o_cs_claim .o_cs_claim_lines .o_list_renderer {
+        margin-left: 0;
+        margin-right: 0;
+    }
+    // o_modal_full sets header to padding: 0 1rem; this has to beat that.
+    .modal.o_modal_full:has(.o_cs_claim) .modal-content {
+        .modal-header {
+            padding-left: 24px !important;
+            padding-right: 24px !important;
+            .btn-close { margin-right: 0 !important; }
+        }
+        .modal-footer {
+            padding-left: 24px !important;
+            padding-right: 24px !important;
+        }
+    }
+}

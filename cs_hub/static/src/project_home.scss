@@ -22,6 +22,31 @@
         white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
 
+    // Phone: Odoo pulls the sheet, field underlines and tab bar out to the
+    // screen edge. Keep a little side padding so nothing looks stuck to the side.
+    @media (max-width: 767.98px) {
+        .o_form_sheet {
+            --formView-sheet-padding-x: 24px;
+        }
+        .o_group.row {
+            --bs-gutter-x: 0;
+            margin-left: 0;
+            margin-right: 0;
+        }
+        .o_notebook {
+            --Notebook-margin-x: 0;
+            --Notebook-padding-x: 0;
+        }
+        .o_notebook_headers {
+            margin-left: 0 !important;
+            margin-right: 0 !important;
+        }
+        .tab-pane > .o_field_x2many.o_field_x2many_list {
+            margin-left: 0 !important;
+            margin-right: 0 !important;
+        }
+    }
+
     .o_cs_home {
         margin: 0 0 16px;
         .o_cs_home_quick {
