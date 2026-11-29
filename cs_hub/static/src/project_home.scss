@@ -87,8 +87,8 @@
                 border: 1px solid #e2e5e9; border-radius: 8px; padding: 8px 10px;
                 display: flex; flex-direction: column; min-width: 0;
                 > span { font-size: 12px; color: #6b7280; }
-                .o_field_widget { font-size: 17px; font-weight: 700; }
-                small { font-size: 12px; color: #6b7280; }
+                > .o_field_widget { font-size: 17px; font-weight: 700; }
+                small, small .o_field_widget { font-size: 12px; font-weight: 400; color: #6b7280; }
             }
         }
         .o_cs_bill_actions {

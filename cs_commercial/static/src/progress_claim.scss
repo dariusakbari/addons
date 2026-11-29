@@ -31,10 +31,15 @@
     }
     .o_cs_claim_big {
         display: flex; align-items: center; gap: 6px;
+        .o_field_widget { flex: 0 1 180px; width: auto; }
         input { font-size: 24px; font-weight: 600; min-height: 48px; }
         > span { font-size: 20px; font-weight: 600; color: #4b5563; }
     }
-    .o_cs_claim_lines { margin-bottom: 12px; width: 100%; }
+    .o_cs_claim_lines {
+        margin-bottom: 12px; width: 100%;
+        // No empty filler rows under the change-order lines.
+        tbody tr:not(.o_data_row) { display: none; }
+    }
     .o_cs_claim_total { background: #f6faf8; border-color: #cfe5da; }
     .o_cs_claim_due { font-size: 18px; font-weight: 700; color: #1d6f4f; }
     .o_cs_claim_final { color: #1d6f4f; }

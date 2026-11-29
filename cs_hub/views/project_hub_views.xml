@@ -284,7 +284,7 @@
                         <kanban class="o_cs_sub_kanban" create="0" default_order="period_end desc, id desc">
                             <templates><t t-name="card">
                                 <div class="d-flex align-items-center gap-2"><field name="name" class="fw-bold"/><field name="state" widget="badge" class="ms-auto" decoration-info="state == 'submitted'" decoration-success="state in ('approved','invoiced')" decoration-muted="state == 'cancelled'"/></div>
-                                <div class="d-flex gap-2"><span><field name="percent_complete" widget="float" digits="[16,0]"/>%</span><span class="ms-auto fw-bold"><field name="current_due"/> due</span></div>
+                                <div class="d-flex gap-2"><span><field name="percent_complete" widget="float" digits="[16,0]" class="d-inline"/>%</span><span class="ms-auto fw-bold"><field name="current_due"/> due</span></div>
                                 <div class="text-muted small">to <field name="period_end"/></div>
                                 <field name="currency_id" invisible="1"/>
                             </t></templates>
