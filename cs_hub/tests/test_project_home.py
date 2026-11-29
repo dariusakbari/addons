@@ -71,3 +71,18 @@ class TestProjectHome(TransactionCase):
         self.job.with_user(self.pm).web_read({
             "cs_so_name": {}, "cs_attention_count": {}, "cs_rfi_ids": {"fields": {"name": {}}},
             "cs_punch_ids": {"fields": {"name": {}}}, "cs_tbt_ids": {"fields": {"name": {}}}})
+
+    def test_bill_progress_entry_and_money_tab(self):
+        arch = self.env["project.project"].with_user(self.pm).get_views(
+            [(False, "form")])["views"]["form"]["arch"]
+        self.assertIn('name="action_cs_bill_progress"', arch)
+        self.assertIn('name="cs_payment_application_ids"', arch)
+        self.assertIn('name="cs_holdback_invoice_status"', arch)
+        action = self.job.with_user(self.pm).action_cs_bill_progress()
+        self.assertEqual(action["res_model"], "cs.progress.claim.wizard")
+        self.assertEqual(action["target"], "new")
+        self.assertEqual(action["context"]["default_project_id"], self.job.id)
+        self.job.with_user(self.pm).web_read({
+            "cs_billed_to_date": {}, "cs_billed_remaining": {},
+            "cs_holdback_withheld": {}, "cs_holdback_invoice_status": {},
+            "cs_payment_application_ids": {"fields": {"name": {}, "state": {}}}})

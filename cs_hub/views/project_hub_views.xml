@@ -43,6 +43,7 @@
                         <button name="action_cs_new_rfi" type="object" class="btn btn-secondary o_cs_big" icon="fa-question-circle" string="RFI" groups="cs_core.group_cs_coordinator"/>
                         <button name="action_cs_new_flha" type="object" groups="cs_core.group_cs_field" class="btn btn-secondary o_cs_big" icon="fa-shield" string="FLHA"/>
                         <button name="action_cs_new_punch" type="object" groups="cs_core.group_cs_field" class="btn btn-secondary o_cs_big" icon="fa-wrench" string="Deficiency"/>
+                        <button name="action_cs_bill_progress" type="object" groups="cs_core.group_cs_pm" class="btn btn-secondary o_cs_big o_cs_bill" icon="fa-percent" string="Bill progress"/>
                     </div>
                     <div class="o_cs_home_label">Needs attention</div>
                     <div class="o_cs_home_tiles">
@@ -255,6 +256,41 @@
             </xpath>
             <xpath expr="//page[@name='cs_money']" position="inside">
                 <xpath expr="//group[@name='cs_commercial']" position="move"/>
+            </xpath>
+            <!-- Progress billing on the job (display only): billed to date,
+                 left to bill, holdback, and one card per claim. -->
+            <xpath expr="//page[@name='cs_money']" position="inside">
+                <div class="o_cs_sec o_cs_billing">
+                    <div class="o_cs_sec_title">Progress billing</div>
+                    <div class="o_cs_bill_sum">
+                        <div><span>Billed to date</span><field name="cs_billed_to_date"/><small><field name="cs_billed_percent" widget="float" digits="[16,0]" class="d-inline"/>% of contract</small></div>
+                        <div><span>Left to bill</span><field name="cs_billed_remaining"/></div>
+                        <div><span>Holdback withheld</span><field name="cs_holdback_withheld"/><small><field name="cs_holdback_invoice_status" class="d-inline"/></small></div>
+                        <div invisible="not cs_co_outside_total"><span>Changes billed on SO</span><field name="cs_co_outside_total"/></div>
+                    </div>
+                    <div class="o_cs_bill_actions">
+                        <button name="action_cs_bill_progress" type="object" groups="cs_core.group_cs_pm" class="btn btn-primary" icon="fa-percent" string="Bill progress"/>
+                        <button name="action_cs_open_claims" type="object" class="btn btn-link" string="All claims"/>
+                    </div>
+                    <field name="cs_payment_application_ids" nolabel="1" readonly="1" class="o_cs_claims">
+                        <list create="0" delete="0" default_order="period_end desc, id desc">
+                            <field name="currency_id" column_invisible="1"/>
+                            <field name="name"/>
+                            <field name="period_end"/>
+                            <field name="percent_complete" widget="float" digits="[16,1]" string="%"/>
+                            <field name="current_due" string="Amount due"/>
+                            <field name="state" widget="badge" decoration-info="state == 'submitted'" decoration-success="state in ('approved','invoiced')" decoration-muted="state == 'cancelled'"/>
+                        </list>
+                        <kanban class="o_cs_sub_kanban" create="0" default_order="period_end desc, id desc">
+                            <templates><t t-name="card">
+                                <div class="d-flex align-items-center gap-2"><field name="name" class="fw-bold"/><field name="state" widget="badge" class="ms-auto" decoration-info="state == 'submitted'" decoration-success="state in ('approved','invoiced')" decoration-muted="state == 'cancelled'"/></div>
+                                <div class="d-flex gap-2"><span><field name="percent_complete" widget="float" digits="[16,0]"/>%</span><span class="ms-auto fw-bold"><field name="current_due"/> due</span></div>
+                                <div class="text-muted small">to <field name="period_end"/></div>
+                                <field name="currency_id" invisible="1"/>
+                            </t></templates>
+                        </kanban>
+                    </field>
+                </div>
             </xpath>
             <!-- Task label is a setting; keep the top group short. -->
             <xpath expr="//page[@name='settings']/group[1]/group[1]" position="inside">
