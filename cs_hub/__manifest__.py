@@ -1,6 +1,6 @@
 {
     "name": "Construction Project Hub",
-    "summary": "SmartBuild-style project-centric navigation: all construction records inside the project form",
+    "summary": "Project-centric navigation: a project home and all construction records inside the project form",
     "version": "19.0.0.4.5",
     "author": "Construction Suite",
     "license": "OPL-1",
@@ -9,5 +9,10 @@
     "data": [
         "views/project_hub_views.xml",
     ],
+    "assets": {
+        "web.assets_backend": [
+            "cs_hub/static/src/project_home.scss",
+        ],
+    },
     "installable": True,
 }

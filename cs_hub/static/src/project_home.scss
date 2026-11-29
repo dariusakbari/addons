@@ -1,0 +1,24 @@
+// Project form: header + home panel. Mobile-first; the same blocks stack on
+// desktop. Backend default font (no custom font set).
+.o_cs_project_form {
+    .o_cs_proj_head {
+        display: flex; flex-wrap: wrap; align-items: center;
+        gap: 6px 8px; margin-bottom: 4px; min-width: 0;
+
+        .o_cs_proj_badge {
+            flex: none; white-space: nowrap;
+            font-weight: 600; font-size: 14px; color: #1d6f4f;
+            background: #e5f2ec; border-radius: 6px; padding: 2px 10px;
+        }
+        .o_cs_proj_jobcode {
+            flex: none; white-space: nowrap;
+            font-size: 12px; font-weight: 600; color: #4b5563;
+            border: 1px solid #d7dde3; border-radius: 6px; padding: 1px 8px;
+        }
+    }
+    .o_cs_proj_client {
+        margin: -4px 0 12px; min-width: 0;
+        font-size: 15px; color: #6b7280;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+}

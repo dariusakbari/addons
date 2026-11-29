@@ -21,6 +21,21 @@
         <field name="model">project.project</field>
         <field name="inherit_id" ref="project.edit_project"/>
         <field name="arch" type="xml">
+            <xpath expr="//form" position="attributes">
+                <attribute name="class" add="o_cs_project_form" separator=" "/>
+            </xpath>
+            <!-- Header above the name: SO number badge, the job's own code
+                 when it is a real one, and the client. -->
+            <xpath expr="//div[hasclass('oe_title')]" position="before">
+                <div class="o_cs_proj_head" invisible="is_template or not (cs_so_name or cs_job_code)">
+                    <span class="o_cs_proj_badge" invisible="not cs_so_name"><field name="cs_so_name"/></span>
+                    <span class="o_cs_proj_badge" invisible="cs_so_name or not cs_job_code"><field name="cs_job_code"/></span>
+                    <span class="o_cs_proj_jobcode" invisible="not cs_so_name or not cs_job_code">Job <field name="cs_job_code"/></span>
+                </div>
+            </xpath>
+            <xpath expr="//div[hasclass('oe_title')]" position="after">
+                <div class="o_cs_proj_client" invisible="is_template or not cs_client_name"><field name="cs_client_name"/></div>
+            </xpath>
             <xpath expr="//div[@name='button_box']" position="inside">
                 <button name="action_view_communications" type="object"
                         class="oe_stat_button" icon="fa-comments"
