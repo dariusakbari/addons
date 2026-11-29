@@ -1,0 +1,44 @@
+// Bill progress screen. Mobile-first (390 px); backend default font.
+.o_cs_claim {
+    .o_cs_claim_job { margin-bottom: 10px; }
+    .o_cs_claim_jobname { font-size: 17px; font-weight: 600; }
+    .o_cs_claim_client { color: #6b7280; font-size: 14px; }
+    .o_cs_claim_alert { margin-bottom: 10px; }
+    .o_cs_claim_card {
+        border: 1px solid #e2e5e9; border-radius: 8px; background: #fff;
+        padding: 6px 12px; margin-bottom: 14px;
+    }
+    .o_cs_claim_row {
+        display: flex; justify-content: space-between; align-items: baseline;
+        gap: 12px; padding: 5px 0; font-size: 14px; min-width: 0;
+        border-bottom: 1px solid #f1f3f5;
+        &:last-child { border-bottom: 0; }
+        > span:first-child { color: #4b5563; }
+        .o_field_widget { width: auto; text-align: right; }
+    }
+    .o_cs_claim_strong { font-weight: 600; }
+    .o_cs_claim_hint { font-size: 12px; color: #6b7280; padding: 2px 0 4px; }
+    .o_cs_claim_label {
+        font-size: 12px; font-weight: 600; color: #6b7280;
+        text-transform: uppercase; letter-spacing: .06em; margin: 4px 0 6px;
+    }
+    .o_cs_claim_mode { margin-bottom: 10px; display: block;
+        .btn { min-height: 40px; }
+    }
+    .o_cs_claim_input {
+        margin-bottom: 12px;
+        > label { display: block; font-size: 13px; color: #374151; margin-bottom: 2px; }
+    }
+    .o_cs_claim_big {
+        display: flex; align-items: center; gap: 6px;
+        input { font-size: 24px; font-weight: 600; min-height: 48px; }
+        > span { font-size: 20px; font-weight: 600; color: #4b5563; }
+    }
+    .o_cs_claim_lines { margin-bottom: 12px; width: 100%; }
+    .o_cs_claim_total { background: #f6faf8; border-color: #cfe5da; }
+    .o_cs_claim_due { font-size: 18px; font-weight: 700; color: #1d6f4f; }
+    .o_cs_claim_final { color: #1d6f4f; }
+    .o_cs_claim_problem { font-size: 14px; color: #9a6b00; margin-bottom: 10px; }
+    .o_cs_claim_note textarea { min-height: 56px; }
+}
+.modal-footer .o_cs_claim_send { min-height: 44px; }

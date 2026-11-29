@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Bill progress: one screen, built for a phone. Read-only job figures
+         on top, one input, the change-order lines, then what gets billed. -->
+    <record id="view_cs_progress_claim_wizard_form" model="ir.ui.view">
+        <field name="name">cs.progress.claim.wizard.form</field>
+        <field name="model">cs.progress.claim.wizard</field>
+        <field name="arch" type="xml">
+            <form string="Bill progress" class="o_cs_claim">
+                <field name="currency_id" invisible="1"/>
+                <field name="project_id" invisible="1"/>
+                <field name="previous_claim_id" invisible="1"/>
+                <field name="is_final" invisible="1"/>
+                <div class="alert alert-warning o_cs_claim_alert" role="alert" invisible="not pending_claim_label">
+                    <field name="pending_claim_label" nolabel="1"/>
+                </div>
+                <div class="o_cs_claim_job">
+                    <div class="o_cs_claim_jobname"><field name="project_id" readonly="1" options="{'no_open': True}"/></div>
+                    <div class="o_cs_claim_client" invisible="not partner_name"><field name="partner_name"/></div>
+                </div>
+                <div class="o_cs_claim_card">
+                    <div class="o_cs_claim_row"><span>Original contract</span><field name="original_contract"/></div>
+                    <div class="o_cs_claim_row"><span>Approved changes</span><field name="approved_co_total"/></div>
+                    <div class="o_cs_claim_row o_cs_claim_strong"><span>Revised contract</span><field name="revised_contract"/></div>
+                    <div class="o_cs_claim_row" invisible="not co_outside_total"><span>Changes billed on sales order</span><field name="co_outside_total"/></div>
+                    <div class="o_cs_claim_hint" invisible="not co_outside_note">Not billed here: <field name="co_outside_note" class="d-inline"/></div>
+                    <div class="o_cs_claim_row"><span>Billed to date</span><span class="text-end"><field name="billed_to_date" class="d-inline"/> · <field name="billed_percent" widget="float" digits="[16,0]" class="d-inline"/>%</span></div>
+                    <div class="o_cs_claim_row"><span>Last claim</span><field name="last_claim_label"/></div>
+                </div>
+
+                <div class="o_cs_claim_label">How much is done?</div>
+                <field name="input_mode" widget="selection_badge" class="o_cs_claim_mode"/>
+                <div class="o_cs_claim_input" invisible="input_mode != 'percent'">
+                    <label for="percent_input" string="Base contract, % complete to date"/>
+                    <div class="o_cs_claim_big"><field name="percent_input" nolabel="1"/><span>%</span></div>
+                    <div class="o_cs_claim_hint">Already billed: <field name="previous_base_percent" widget="float" digits="[16,1]" class="d-inline"/>%</div>
+                </div>
+                <div class="o_cs_claim_input" invisible="input_mode != 'amount'">
+                    <label for="amount_input" string="Base contract, $ this period"/>
+                    <div class="o_cs_claim_big"><field name="amount_input" nolabel="1"/></div>
+                </div>
+                <div class="o_cs_claim_input">
+                    <label for="period_end"/>
+                    <field name="period_end" nolabel="1"/>
+                </div>
+
+                <div invisible="not line_ids">
+                    <div class="o_cs_claim_label">Change orders, each on its own line</div>
+                    <field name="line_ids" nolabel="1" class="o_cs_claim_lines">
+                        <list editable="bottom" create="0" delete="0">
+                            <field name="currency_id" column_invisible="1"/>
+                            <field name="change_order_id" column_invisible="1" force_save="1"/>
+                            <field name="contract_amount" column_invisible="1" force_save="1"/>
+                            <field name="previous_billed" column_invisible="1" force_save="1"/>
+                            <field name="previous_percent" column_invisible="1" force_save="1"/>
+                            <field name="co_number" string="CO"/>
+                            <field name="percent_done" string="% done"/>
+                            <field name="this_period" string="This period" sum="Changes"/>
+                        </list>
+                    </field>
+                </div>
+
+                <div class="o_cs_claim_card o_cs_claim_total">
+                    <div class="o_cs_claim_row"><span>This period</span><field name="this_period"/></div>
+                    <div class="o_cs_claim_row"><span>Holdback (<field name="holdback_percent" widget="float" digits="[16,0]" class="d-inline"/>%)</span><span>− <field name="holdback_this_period" class="d-inline"/></span></div>
+                    <div class="o_cs_claim_row o_cs_claim_due"><span>Amount due</span><field name="amount_due"/></div>
+                    <div class="o_cs_claim_hint">Job at <field name="new_percent" widget="float" digits="[16,1]" class="d-inline"/>% after this claim. Tax is added on the invoice.</div>
+                    <div class="o_cs_claim_hint o_cs_claim_final" invisible="not is_final or not holdback_percent">100%: Accounting also gets a draft holdback invoice when they draft this claim's invoice.</div>
+                </div>
+                <div class="o_cs_claim_problem" invisible="not warning"><i class="fa fa-info-circle me-1"/><field name="warning" class="d-inline"/></div>
+
+                <field name="note" nolabel="1" placeholder="Note for Accounting (optional)" class="o_cs_claim_note"/>
+
+                <footer>
+                    <button name="action_send" type="object" string="Send for approval" class="btn-primary o_cs_claim_send" invisible="warning"/>
+                    <button string="Cancel" special="cancel" class="btn-secondary"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+</odoo>
