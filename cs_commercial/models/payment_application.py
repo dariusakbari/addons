@@ -1,5 +1,24 @@
+from datetime import date
+
 from odoo import api, fields, models
-from odoo.exceptions import ValidationError
+from odoo.exceptions import AccessError, ValidationError
+from odoo.tools import float_compare, float_is_zero
+
+# Fields filled by _compute_progress. They read the latest earlier claim on
+# the same job, so they're recomputed on sibling claims when one changes.
+_PROGRESS_FIELDS = (
+    "approved_co_total", "revised_contract", "percent_complete",
+    "previous_completed", "this_period", "holdback_to_date",
+    "this_period_holdback", "earned_less_holdback", "previous_payments",
+    "current_due")
+# A claim counts as "billed" (and is the base for the next one) once it is
+# approved or invoiced.
+_BILLED_STATES = ("approved", "invoiced")
+# States whose figures may still be recomputed when an earlier claim changes.
+# Invoiced claims keep the figures their invoice was raised from.
+_OPEN_STATES = ("draft", "submitted", "approved")
+_ACCOUNTING_GROUPS = ("cs_core.group_cs_accounting", "cs_core.group_cs_admin")
+APPROVAL_SUMMARY = "Approve progress claim"
 
 
 class CsPaymentApplication(models.Model):
@@ -106,27 +125,33 @@ class CsPaymentApplication(models.Model):
                 rec.partner_id = rec.project_id.partner_id
 
     @api.depends("project_id", "original_contract", "completed_to_date",
-                 "holdback_percent")
+                 "holdback_percent", "period_end", "date_application")
     def _compute_progress(self):
+        """Cumulative figures come from this claim; "previous" figures come
+        from the latest *earlier* approved/invoiced claim on the same job
+        (ordered by period end, then application date, then id). Each claim's
+        completed / holdback / earned figures are already cumulative, so
+        they're never summed across claims."""
         for rec in self:
-            cos = self.env["cs.change.order"].search([
+            cos = self.env["cs.change.order"].sudo().search([
                 ("project_id", "=", rec.project_id.id),
                 ("state", "in", ("approved", "billed", "paid", "closed")),
             ])
             rec.approved_co_total = sum(cos.mapped("amount_approved"))
             rec.revised_contract = rec.original_contract + rec.approved_co_total
+            # Changes billed on the sales order are part of the revised
+            # contract but never billed by a claim, so "% complete" is
+            # measured against what the claims can bill.
+            claimable = rec.revised_contract - sum(
+                cos._cs_billed_outside_claims().mapped("amount_approved"))
             rec.percent_complete = (
-                (rec.completed_to_date / rec.revised_contract * 100.0)
-                if rec.revised_contract else 0.0)
+                (rec.completed_to_date / claimable * 100.0)
+                if claimable else 0.0)
 
-            others = self.search([
-                ("project_id", "=", rec.project_id.id),
-                ("state", "in", ("approved", "invoiced")),
-                ("id", "!=", rec.id if isinstance(rec.id, int) else 0),
-            ])
-            rec.previous_completed = sum(others.mapped("completed_to_date"))
-            prev_holdback = sum(others.mapped("holdback_to_date"))
-            prev_earned = sum(others.mapped("earned_less_holdback"))
+            prev = rec._cs_previous_claim()
+            rec.previous_completed = prev.completed_to_date
+            prev_holdback = prev.holdback_to_date
+            prev_earned = prev.earned_less_holdback
 
             rec.this_period = rec.completed_to_date - rec.previous_completed
             rec.holdback_to_date = (
@@ -136,6 +161,62 @@ class CsPaymentApplication(models.Model):
                 rec.completed_to_date - rec.holdback_to_date)
             rec.previous_payments = prev_earned
             rec.current_due = rec.earned_less_holdback - prev_earned
+
+    def _cs_sort_key(self):
+        self.ensure_one()
+        rid = self._origin.id if self._origin else self.id
+        return (self.period_end or date.min, self.date_application or date.min,
+                rid if isinstance(rid, int) else float("inf"))
+
+    def _cs_previous_claim(self):
+        """The latest approved/invoiced claim on the same job that comes
+        before this one. Empty recordset when this is the first."""
+        self.ensure_one()
+        own = self._origin.id if self._origin else self.id
+        siblings = self.sudo().search([
+            ("project_id", "=", self.project_id.id),
+            ("state", "in", _BILLED_STATES),
+            ("id", "!=", own if isinstance(own, int) else 0),
+        ]) if self.project_id else self.sudo().browse()
+        key = self._cs_sort_key()
+        earlier = siblings.filtered(lambda p: p._cs_sort_key() < key)
+        if not earlier:
+            return self.sudo().browse()
+        return max(earlier, key=lambda p: p._cs_sort_key())
+
+    def _cs_recompute_siblings(self, project_ids=None):
+        """Mark the progress figures of the other open claims on the same
+        job(s) for recompute, so cancelling / resetting / approving one claim
+        never leaves later claims with stale "previous" figures."""
+        project_ids = set(project_ids or ()) | set(self.mapped("project_id").ids)
+        if not project_ids:
+            return
+        siblings = self.sudo().search([
+            ("project_id", "in", list(project_ids)),
+            ("state", "in", _OPEN_STATES),
+            ("id", "not in", self.ids),
+        ])
+        if siblings:
+            for fname in _PROGRESS_FIELDS:
+                self.env.add_to_compute(self._fields[fname], siblings)
+
+    def _cs_check_accounting(self, what):
+        """Approve / invoice / holdback release: Construction Accounting or
+        Admin only, enforced on the server (not just hidden buttons)."""
+        if self.env.su:
+            return
+        user = self.env.user
+        if not any(user.has_group(g) for g in _ACCOUNTING_GROUPS):
+            raise AccessError(
+                "Only Construction Accounting or a Construction Administrator "
+                "can %s a progress claim." % what)
+
+    def _cs_is_final(self):
+        """True when this claim bills everything the claims can bill (the
+        revised contract less changes billed on the sales order)."""
+        self.ensure_one()
+        return float_compare(self.percent_complete, 100.0,
+                             precision_digits=2) >= 0
 
     @api.onchange("project_id")
     def _onchange_project_holdback(self):
@@ -161,7 +242,27 @@ class CsPaymentApplication(models.Model):
                     vals["original_contract"] = project.cs_contract_amount
                 if "holdback_percent" not in vals:
                     vals["holdback_percent"] = project.cs_holdback_percent
-        return super().create(vals_list)
+            self._cs_check_protected_vals(vals)
+        recs = super().create(vals_list)
+        recs._cs_recompute_siblings()
+        return recs
+
+    def _cs_check_protected_vals(self, vals):
+        """Approval and invoice links can only be set by Accounting/Admin,
+        whatever the client calls (the ACL lets PMs write the record)."""
+        if vals.get("state") in _BILLED_STATES or any(
+                vals.get(f) for f in ("invoice_id", "holdback_invoice_id",
+                                      "holdback_released")):
+            self._cs_check_accounting("approve or invoice")
+
+    def write(self, vals):
+        self._cs_check_protected_vals(vals)
+        old_projects = set(self.mapped("project_id").ids)
+        res = super().write(vals)
+        if {"state", "completed_to_date", "period_end", "date_application",
+                "holdback_percent", "project_id", "line_ids"} & set(vals):
+            self._cs_recompute_siblings(old_projects)
+        return res
 
     def _set_state(self, allowed_from, new_state):
         for rec in self:
@@ -183,13 +284,59 @@ class CsPaymentApplication(models.Model):
         self._set_state(("draft",), "submitted")
 
     def action_approve(self):
+        self._cs_check_accounting("approve")
         self._set_state(("submitted",), "approved")
+        self._cs_clear_approval_activity()
+
+    def action_approve_and_invoice(self):
+        """One tap for Accounting: approve, then create the draft invoice
+        (and, on the final claim, the draft holdback invoice)."""
+        self.ensure_one()
+        self._cs_check_accounting("approve")
+        self.action_approve()
+        return self.action_create_invoice()
+
+    def _cs_clear_approval_activity(self):
+        acts = self.env["mail.activity"].sudo().search([
+            ("res_model", "=", self._name), ("res_id", "in", self.ids),
+            ("summary", "=", APPROVAL_SUMMARY)])
+        acts.unlink()
+
+    def _cs_schedule_approval_activity(self):
+        """A to-do for one Accounting user to approve the claim. No email:
+        quick_update skips the assignment notification, so it only shows in
+        their Odoo activities."""
+        acct = self.env.ref("cs_core.group_cs_accounting")
+        admin = self.env.ref("cs_core.group_cs_admin")
+        root = self.env.ref("base.user_root")
+        users = acct.sudo().all_user_ids.filtered(
+            lambda u: u.active and not u.share and u != root
+            and u.id != self.env.uid)
+        # Plain Accounting users before Administrators, then oldest first.
+        users = users.sorted(lambda u: (admin in u.all_group_ids, u.id))
+        approver = users[:1]
+        if not approver:
+            return self.env["mail.activity"]
+        todo = self.env.ref("mail.mail_activity_data_todo",
+                            raise_if_not_found=False)
+        acts = self.env["mail.activity"]
+        for rec in self:
+            acts |= rec.sudo().with_context(
+                mail_activity_quick_update=True).activity_schedule(
+                activity_type_id=todo.id if todo else False,
+                summary=APPROVAL_SUMMARY,
+                note="%s · %.1f%% · %s due. Approve and draft the invoice." % (
+                    rec.name, rec.percent_complete,
+                    rec.currency_id.format(rec.current_due)),
+                user_id=approver.id)
+        return acts
 
     def action_reset(self):
         if not self.env.user.has_group("cs_core.group_cs_pm"):
             raise ValidationError(
                 "Only project managers can reset a payment application.")
         self._set_state(("submitted", "approved", "cancelled"), "draft")
+        self._cs_clear_approval_activity()
 
     def action_cancel(self):
         for rec in self:
@@ -198,6 +345,7 @@ class CsPaymentApplication(models.Model):
                     "%s already has an invoice; cancel the invoice first."
                     % rec.name)
         self._set_state(("draft", "submitted", "approved"), "cancelled")
+        self._cs_clear_approval_activity()
 
     def action_load_schedule(self):
         """Build the Schedule of Values from the project's approved budget,
@@ -252,20 +400,24 @@ class CsPaymentApplication(models.Model):
 
     @api.model
     def _cs_progress_product(self):
-        product = self.env["product.product"].search(
+        # sudo (B5): Accounting users may not have product create rights, so
+        # the first claim invoice on a new database shouldn't fail for them.
+        Product = self.env["product.product"].sudo()
+        product = Product.search(
             [("name", "=", "Construction Progress Billing")], limit=1)
         if not product:
-            product = self.env["product.product"].create({
+            product = Product.create({
                 "name": "Construction Progress Billing",
                 "type": "service",
                 "invoice_policy": "order",
                 "list_price": 0.0,
                 "purchase_ok": False,
             })
-        return product
+        return product.with_env(self.env)
 
     def action_create_invoice(self):
         self.ensure_one()
+        self._cs_check_accounting("invoice")
         if self.state != "approved":
             raise ValidationError(
                 "%s must be approved before invoicing." % self.name)
@@ -315,12 +467,44 @@ class CsPaymentApplication(models.Model):
         })
         self.invoice_id = move
         self.state = "invoiced"
+        # Change orders this claim bills in full are linked to its invoice,
+        # so posting it moves them to Billed (cs_ux) like an SO invoice.
+        for sl in self.line_ids.filtered("change_order_id"):
+            if float_compare(sl.completed_to_date, sl.scheduled_value,
+                             precision_rounding=self.currency_id.rounding) >= 0:
+                sl.change_order_id.sudo().invoice_ids = [(4, move.id)]
+        # Final claim: draft the holdback invoice too (never posted/sent).
+        self._cs_auto_release_holdback()
         return {
             "type": "ir.actions.act_window",
             "res_model": "account.move",
             "res_id": move.id,
             "view_mode": "form",
         }
+
+    def _cs_holdback_already_released(self):
+        """Holdback is released once per job: any claim on the project with a
+        live (not cancelled) holdback invoice counts."""
+        self.ensure_one()
+        return bool(self.sudo().search_count([
+            ("project_id", "=", self.project_id.id),
+            ("holdback_invoice_id", "!=", False),
+            ("holdback_invoice_id.state", "!=", "cancel"),
+        ]))
+
+    def _cs_auto_release_holdback(self):
+        """At 100% complete, create the draft holdback-release invoice for
+        the holdback withheld to date. Idempotent; no-op at 0% holdback.
+        Does not post the invoice and sends nothing."""
+        self.ensure_one()
+        if not self._cs_is_final() or self.holdback_released:
+            return self.env["account.move"]
+        if float_is_zero(self.holdback_to_date,
+                         precision_rounding=self.currency_id.rounding):
+            return self.env["account.move"]
+        if self._cs_holdback_already_released() or not self.partner_id:
+            return self.env["account.move"]
+        return self._cs_create_holdback_invoice()
 
     def _cs_analytic_distribution(self):
         """Analytic distribution dict targeting the project's analytic account
@@ -333,13 +517,14 @@ class CsPaymentApplication(models.Model):
         """Invoice the accumulated holdback back to the client (final release).
         Only allowed once the work is essentially complete."""
         self.ensure_one()
+        self._cs_check_accounting("release holdback on")
         if self.state not in ("approved", "invoiced"):
             raise ValidationError(
                 "%s must be approved before releasing holdback." % self.name)
-        if self.holdback_released:
+        if self.holdback_released or self._cs_holdback_already_released():
             raise ValidationError(
                 "%s: holdback has already been released." % self.name)
-        if self.percent_complete < 100.0:
+        if not self._cs_is_final():
             raise ValidationError(
                 "%s: holdback is normally released only at 100%% complete "
                 "(currently %.1f%%)." % (self.name, self.percent_complete))
@@ -348,6 +533,19 @@ class CsPaymentApplication(models.Model):
                 "%s: there is no holdback to release." % self.name)
         if not self.partner_id:
             raise ValidationError("%s has no client to invoice." % self.name)
+        move = self._cs_create_holdback_invoice()
+        return {
+            "type": "ir.actions.act_window",
+            "res_model": "account.move",
+            "res_id": move.id,
+            "view_mode": "form",
+        }
+
+    def _cs_create_holdback_invoice(self):
+        """Draft customer invoice for the holdback withheld to date (this
+        claim's cumulative holdback, which equals the sum withheld on every
+        claim). Created in draft only: no post, no email."""
+        self.ensure_one()
         product = self._cs_progress_product()
         analytic = self._cs_analytic_distribution()
         move = self.env["account.move"].create({
@@ -365,12 +563,7 @@ class CsPaymentApplication(models.Model):
         })
         self.holdback_invoice_id = move
         self.holdback_released = True
-        return {
-            "type": "ir.actions.act_window",
-            "res_model": "account.move",
-            "res_id": move.id,
-            "view_mode": "form",
-        }
+        return move
 
     def action_view_invoice(self):
         self.ensure_one()
@@ -392,7 +585,47 @@ class CsPaymentApplication(models.Model):
 
     def unlink(self):
         self._cs_unlink_guard()
-        return super().unlink()
+        projects = self.mapped("project_id").ids
+        res = super().unlink()
+        self.env["cs.payment.application"]._cs_recompute_siblings(projects)
+        return res
+
+
+class CsChangeOrder(models.Model):
+    _inherit = "cs.change.order"
+
+    def _cs_billed_outside_claims(self):
+        """Approved changes that are billed (or queued to bill) somewhere
+        other than a progress claim, so a claim must never bill them:
+        - it has a line on a live sales order (Bill via Sales Order), or
+        - it is linked to a live invoice that isn't a claim invoice, or
+        - it was marked Billed/Paid/Closed and no claim line bills it.
+        Read with sudo: PMs may not have Sales/Invoicing access."""
+        cos = self.sudo()
+        if not cos:
+            return self.browse()
+        claim_cos = self.env["cs.payment.application.line"].sudo().search([
+            ("change_order_id", "in", cos.ids),
+            ("application_id.state", "!=", "cancelled"),
+        ]).mapped("change_order_id")
+        PA = self.env["cs.payment.application"].sudo()
+        claim_moves = PA.search([
+            ("project_id", "in", cos.mapped("project_id").ids),
+            "|", ("invoice_id", "!=", False),
+            ("holdback_invoice_id", "!=", False),
+        ])
+        claim_move_ids = set(claim_moves.mapped("invoice_id").ids) | set(
+            claim_moves.mapped("holdback_invoice_id").ids)
+        outside = cos.browse()
+        for co in cos:
+            on_so = co.sale_line_id and co.sale_line_id.order_id.state != "cancel"
+            other_invoices = co.invoice_ids.filtered(
+                lambda m: m.state != "cancel" and m.id not in claim_move_ids)
+            marked = co.state in ("billed", "paid", "closed") \
+                and co not in claim_cos
+            if on_so or other_invoices or marked:
+                outside |= co
+        return self.browse(outside.ids)
 
 
 class CsPaymentApplicationLine(models.Model):
@@ -407,6 +640,11 @@ class CsPaymentApplicationLine(models.Model):
     sequence = fields.Integer(default=10)
     item_no = fields.Char(string="Item #")
     description = fields.Char(required=True)
+    change_order_id = fields.Many2one(
+        "cs.change.order", string="Change Order", index="btree_not_null",
+        ondelete="restrict",
+        help="Set on lines that bill an approved change order, so each change "
+             "is its own numbered line and is never billed twice.")
     budget_line_id = fields.Many2one("cs.project.budget.line",
                                      string="Budget Line",
                                      help="Links this schedule item to a "
