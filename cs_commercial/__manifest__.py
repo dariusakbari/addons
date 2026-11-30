@@ -1,7 +1,7 @@
 {
     "name": "Construction Commercial & Resources",
     "summary": "Project budgets, restricted labour rates, worker certifications",
-    "version": "19.0.0.13.3",
+    "version": "19.0.0.13.4",
     "author": "Construction Suite",
     "license": "OPL-1",
     "category": "Construction",

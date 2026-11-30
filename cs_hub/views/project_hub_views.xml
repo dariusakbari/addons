@@ -297,7 +297,7 @@
                                 <field name="currency_id" column_invisible="1"/>
                                 <!-- 140px fits "250752-CO-003" (101px in Noto Sans 14px) plus the first cell's padding. -->
                                 <field name="name" string="Change" width="140px"/>
-                                <field name="title"/>
+                                <field name="title" class="o_cs_co_title"/>
                                 <field name="amount_approved" string="Amount"/>
                                 <!-- 136px fits the "Not billed yet" badge (0.85em plus its padding). -->
                                 <field name="cs_bill_state" string="Billing" widget="badge" width="136px" decoration-success="cs_bill_state == 'billed'" decoration-warning="cs_bill_state == 'not_billed'"/>

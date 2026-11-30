@@ -212,11 +212,20 @@ class CsPaymentApplication(models.Model):
                 "can %s a progress claim." % what)
 
     def _cs_is_final(self):
-        """True when this claim bills everything the claims can bill (the
-        revised contract less changes billed on the sales order)."""
+        """True when billed to date covers the revised contract.
+
+        percent_complete stays the claimable figure and is not used here.
+        A change that a claim still carries, and that a sales order has
+        also started to bill, must not make holdback look due early.
+        """
         self.ensure_one()
-        return float_compare(self.percent_complete, 100.0,
-                             precision_digits=2) >= 0
+        self.env.flush_all()
+        CO = self.env["cs.change.order"]
+        snap = CO._cs_job_billing(self.project_id)
+        rnd = (self.currency_id or self.env.company.currency_id).rounding
+        if float_is_zero(snap["revised"], precision_rounding=rnd):
+            return False
+        return CO._cs_covers(snap["billed_to_date"], snap["revised"], rnd)
 
     @api.onchange("project_id")
     def _onchange_project_holdback(self):
@@ -704,6 +713,20 @@ class CsChangeOrder(models.Model):
         return amount
 
     @api.model
+    def _cs_past_ceiling(self, value, ceiling, approved, rounding):
+        """Beyond the ceiling, in the direction of the approved amount."""
+        if approved < 0:
+            return float_compare(value, ceiling, precision_rounding=rounding) < 0
+        return float_compare(value, ceiling, precision_rounding=rounding) > 0
+
+    @api.model
+    def _cs_regressed(self, value, previous, approved, rounding):
+        """Back toward zero from what a claim already billed."""
+        if approved < 0:
+            return float_compare(value, previous, precision_rounding=rounding) > 0
+        return float_compare(value, previous, precision_rounding=rounding) < 0
+
+    @api.model
     def _cs_live_sale_order(self, co):
         so = (co.sale_order_id or co.sale_line_id.order_id).sudo()
         if so and so.state != "cancel":
@@ -711,7 +734,7 @@ class CsChangeOrder(models.Model):
         return so.browse()
 
     @api.model
-    def _cs_job_billing(self, project):
+    def _cs_job_billing(self, project, header=None, claim_amounts=None):
         """Display figures for one job. Nothing is written.
 
         Billed to date is the latest approved or invoiced claim's completed
@@ -765,12 +788,16 @@ class CsChangeOrder(models.Model):
             claim_moves.mapped("holdback_invoice_id").ids)
         cur = project.currency_id or self.env.company.currency_id
         rnd = cur.rounding
-        header = last.completed_to_date or 0.0
+        if header is None:
+            header = last.completed_to_date or 0.0
         extra = 0.0
         rows = {}
         for co in cos:
             line = best.get(co.id)
-            claim_amt = line.completed_to_date if line else 0.0
+            if claim_amounts is None:
+                claim_amt = line.completed_to_date if line else 0.0
+            else:
+                claim_amt = claim_amounts.get(co.id, 0.0)
             on_claim = not float_is_zero(claim_amt, precision_rounding=rnd)
             so = self._cs_live_sale_order(co)
             invoiced_lines = self._cs_posted_change_lines(co, claim_move_ids)
@@ -785,16 +812,18 @@ class CsChangeOrder(models.Model):
             room = self._cs_room(approved, claim_amt if on_claim else 0.0, rnd)
             add = cur.round(self._cs_fit(room, invoiced, rnd))
             counted = (claim_amt if on_claim else 0.0) + add
-            if on_claim and not float_is_zero(add, precision_rounding=rnd):
+            if on_claim and line and not float_is_zero(add, precision_rounding=rnd):
                 where = self._cs_claim_and_invoice_where(
                     line, so, invoiced_lines.move_id, counted, approved, cur, rnd)
-            elif on_claim:
+            elif on_claim and line:
                 if self._cs_covers(claim_amt, approved, rnd):
                     where = self._cs_claim_where(line)
                 else:
                     where = "%s of %s on Claim %s" % (
                         cur.format(claim_amt), cur.format(approved),
                         line.application_id.name)
+            elif on_claim:
+                where = False
             elif not float_is_zero(add, precision_rounding=rnd):
                 where = self._cs_invoice_where(
                     so, invoiced_lines.move_id, counted, approved, cur, rnd)

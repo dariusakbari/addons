@@ -173,17 +173,27 @@ class TestProgressBilling(TransactionCase):
                          49500)
         self.assertFalse(pa.holdback_invoice_id, "not final yet")
 
-        # Final claim: 100%.
+        # Final claim of what the claims can bill. The $5,000 change is
+        # still only a draft quote, so billed to date does not cover the
+        # revised contract and holdback must not draft yet.
         wiz2 = self._wizard(self.job, percent=100)
         self.assertEqual(wiz2.line_ids.previous_billed, 5000)
-        self.assertTrue(wiz2.is_final)
+        self.assertFalse(wiz2.is_final)
         pa2 = self.env["cs.payment.application"].browse(
             wiz2.action_send()["res_id"])
         self.assertAlmostEqual(pa2.percent_complete, 100.0)
         self.assertEqual(pa2.this_period, 55000)
         self.assertEqual(pa2.current_due, 49500)
         pa2.with_user(self.acct).action_approve_and_invoice()
-        hb_move = pa2.holdback_invoice_id
+        self.assertFalse(pa2.holdback_invoice_id)
+        self._ensure_income_account()
+        self.env.ref("cs_controls.product_change_order").taxes_id = [(5, 0, 0)]
+        so = co2.sale_order_id
+        so.action_confirm()
+        so_inv = so._create_invoices()
+        so_inv.action_post()
+        self.assertTrue(pa2._cs_is_final())
+        hb_move = pa2._cs_auto_release_holdback()
         self.assertTrue(hb_move)
         self.assertEqual(hb_move.state, "draft")
         self.assertEqual(hb_move.amount_untaxed, 11000)
@@ -195,21 +205,19 @@ class TestProgressBilling(TransactionCase):
         with self.assertRaises(Exception):
             pa2.action_release_holdback()
         self.assertIn(pa2.invoice_id, co1.invoice_ids)
-        # The claim billed 110,000. co2 is only on a draft quote, so it is
-        # not billed yet and stays in left to bill. Holdback stays on the
-        # claim total.
+        # Posting the quote covers the revised contract. Holdback is the
+        # claim's own 11,000, drafted once.
         job = self.job.with_user(self.pm)
-        self.assertEqual(job.cs_billed_to_date, 110000)
-        self.assertEqual(job.cs_billed_remaining, 5000)
-        self.assertAlmostEqual(job.cs_billed_percent, 110000 / 115000 * 100)
+        self.assertEqual(job.cs_billed_to_date, 115000)
+        self.assertEqual(job.cs_billed_remaining, 0)
+        self.assertAlmostEqual(job.cs_billed_percent, 100.0)
         self.assertEqual(job.cs_holdback_withheld, 11000)
         self.assertIn("Draft", job.cs_holdback_invoice_status)
         self.assertEqual(co1.cs_bill_state, "billed")
         self.assertIn("Claim", co1.cs_billed_on)
-        self.assertEqual(co2.cs_bill_state, "not_billed")
-        self.assertEqual(
-            co2.cs_billed_on,
-            "Sales order %s · not invoiced" % co2.sale_order_id.name)
+        self.assertEqual(co2.cs_bill_state, "billed")
+        self.assertIn(so.name, co2.cs_billed_on)
+        self.assertIn(so_inv.name, co2.cs_billed_on)
 
     def test_amount_mode_and_third_claim_via_wizard(self):
         for amount in (30000, 20000, 30000):
@@ -601,13 +609,14 @@ class TestProgressBilling(TransactionCase):
         self.assertAlmostEqual(job2.cs_billed_to_date, 1000.0, places=2)
         self.assertAlmostEqual(job2.cs_billed_remaining, 3000.0, places=2)
 
-    def _plain_invoice(self, partner, lines):
-        """Posted customer invoice. `lines` are (name, price) product lines."""
+    def _plain_invoice(self, partner, lines, refund=False):
+        """Posted customer invoice. `lines` are (name, price) product lines.
+        A refund stores a positive price; billing treats it as a credit."""
         self._ensure_income_account()
         product = self.env.ref("cs_controls.product_change_order")
         product.taxes_id = [(5, 0, 0)]
         move = self.env["account.move"].create({
-            "move_type": "out_invoice",
+            "move_type": "out_refund" if refund else "out_invoice",
             "partner_id": partner.id,
             "invoice_line_ids": [(0, 0, {
                 "product_id": product.id,
@@ -753,6 +762,145 @@ class TestProgressBilling(TransactionCase):
             wiz2.action_send()["res_id"])
         sent2 = new2.line_ids.filtered(lambda l: l.change_order_id == co2)
         self.assertEqual(sent2.this_period_amount, 2000.0)
+
+    def test_credit_can_be_billed(self):
+        """A negative change is its own line. 50% sends -$500. A positive
+        change on the same job still sends. Discard creates nothing."""
+        job = self._job("PB Credit Send", 10000.0, 0.0)
+        credit = self._co(job, -1000.0, "Credit")
+        moves = self._move_ids()
+        claims = self._claim_ids()
+        opened = self._wizard(job, percent=50)
+        self.assertEqual(opened.line_ids.change_order_id, credit)
+        self.assertEqual(opened.line_ids.billable_to_date, -1000.0)
+        self.assertEqual(opened.line_ids.to_date, -500.0)
+        self.assertEqual(opened.line_ids.this_period, -500.0)
+        self.assertFalse(opened.warning)
+        opened.unlink()
+        self.assertEqual(self._move_ids(), moves)
+        self.assertEqual(self._claim_ids(), claims)
+        pa = self.env["cs.payment.application"].browse(
+            self._wizard(job, percent=50).action_send()["res_id"])
+        line = pa.line_ids.filtered(lambda l: l.change_order_id == credit)
+        self.assertEqual(line.this_period_amount, -500.0)
+
+        both = self._job("PB Credit And Extra", 10000.0, 0.0)
+        cred2 = self._co(both, -1000.0, "Credit")
+        extra = self._co(both, 2000.0, "Extra")
+        wiz = self._wizard(both, percent=50)
+        self.assertFalse(wiz.warning)
+        self.assertEqual(len(wiz.line_ids), 2)
+        sent = self.env["cs.payment.application"].browse(
+            wiz.action_send()["res_id"])
+        self.assertEqual(sent.line_ids.filtered(
+            lambda l: l.change_order_id == cred2).this_period_amount, -500.0)
+        self.assertEqual(sent.line_ids.filtered(
+            lambda l: l.change_order_id == extra).this_period_amount, 1000.0)
+
+    def test_credit_invoice_caps_the_claim(self):
+        """A posted -$400 invoice on a -$1,000 credit leaves -$600 for the
+        claim. A fully invoiced credit is not billed again."""
+        job = self._job("PB Credit Cap", 10000.0, 0.0)
+        partial = self._co(job, -1000.0, "Partly invoiced credit")
+        inv = self._plain_invoice(
+            job.partner_id, [("Credit part", 400.0)], refund=True)
+        partial.invoice_ids = [(4, inv.id)]
+        wiz = self._wizard(job, percent=100)
+        line = wiz.line_ids.filtered(lambda l: l.change_order_id == partial)
+        self.assertTrue(line, "the uninvoiced remainder is still a claim line")
+        self.assertEqual(line.billable_to_date, -600.0)
+        self.assertEqual(line._cs_cap_percent(), 60.0)
+        self.assertEqual(line.this_period, -600.0)
+        line.percent_done = 100.0
+        pa = self.env["cs.payment.application"].browse(
+            wiz.action_send()["res_id"])
+        sent = pa.line_ids.filtered(lambda l: l.change_order_id == partial)
+        self.assertEqual(sent.this_period_amount, -600.0)
+
+        done = self._job("PB Credit Done", 10000.0, 0.0)
+        full = self._co(done, -1000.0, "Fully invoiced credit")
+        full_inv = self._plain_invoice(
+            done.partner_id, [("Whole credit", 1000.0)], refund=True)
+        full.invoice_ids = [(4, full_inv.id)]
+        moves = self._move_ids()
+        claims = self._claim_ids()
+        wiz2 = self._wizard(done, percent=50)
+        self.assertNotIn(full, wiz2.line_ids.change_order_id)
+        wiz2.unlink()
+        self.assertEqual(self._move_ids(), moves)
+        self.assertEqual(self._claim_ids(), claims)
+        pa2 = self.env["cs.payment.application"].browse(
+            self._wizard(done, percent=50).action_send()["res_id"])
+        self.assertFalse(pa2.line_ids.filtered(
+            lambda l: l.change_order_id == full))
+
+    def test_mixed_claim_and_so_invoice_does_not_release_holdback_early(self):
+        """Base $10,000, change $5,000. Claim of $3,000 then $1,000 posted
+        on the change. The next claim can read over 100% of what claims can
+        bill and still must not draft holdback at $12,000 of $15,000.
+        Reaching the revised contract does draft holdback, once, in draft."""
+        self._ensure_income_account()
+        self.env.ref("cs_controls.product_change_order").taxes_id = [(5, 0, 0)]
+        job = self._job("PB Mixed Holdback", 10000.0, 10.0)
+        co = self._co(job, 5000.0, "Then on the sales order")
+        mails = self._mail_count()
+        pa = self.env["cs.payment.application"].with_user(self.pm).create({
+            "project_id": job.id,
+            "holdback_percent": 10.0,
+            "period_end": fields.Date.to_date("2026-10-01"),
+            "line_ids": [
+                (0, 0, {
+                    "sequence": 10, "item_no": "1",
+                    "description": "Base contract",
+                    "scheduled_value": 10000.0,
+                    "this_period_amount": 1000.0,
+                }),
+                (0, 0, {
+                    "sequence": 20, "item_no": co.name,
+                    "description": co.name,
+                    "change_order_id": co.id,
+                    "scheduled_value": 5000.0,
+                    "this_period_amount": 2000.0,
+                }),
+            ],
+        })
+        self.assertEqual(pa.completed_to_date, 3000.0)
+        pa.action_submit()
+        pa.with_user(self.acct).action_approve_and_invoice()
+        self.assertFalse(pa.holdback_invoice_id)
+        co.action_bill_via_sale()
+        so = co.sale_order_id
+        so.action_confirm()
+        inv = so._create_invoices()
+        inv.invoice_line_ids.write({"price_unit": 1000.0})
+        inv.action_post()
+        wiz = self._wizard(job, percent=70)
+        co_line = wiz.line_ids.filtered(lambda l: l.change_order_id == co)
+        self.assertEqual(co_line.billable_to_date, 4000.0)
+        co_line.percent_done = 100.0
+        self.assertEqual(co_line.to_date, 4000.0)
+        self.assertFalse(wiz.is_final)
+        pa2 = self.env["cs.payment.application"].browse(
+            wiz.action_send()["res_id"])
+        pa2.with_user(self.acct).action_approve_and_invoice()
+        self.assertAlmostEqual(pa2.percent_complete, 110.0, places=1)
+        self.assertFalse(pa2._cs_is_final())
+        self.assertFalse(pa2.holdback_invoice_id)
+        self.assertAlmostEqual(job.cs_billed_to_date, 12000.0, places=2)
+        self.assertAlmostEqual(job.cs_contract_value, 15000.0, places=2)
+
+        wiz3 = self._wizard(job, percent=100)
+        self.assertTrue(wiz3.is_final)
+        pa3 = self.env["cs.payment.application"].browse(
+            wiz3.action_send()["res_id"])
+        pa3.with_user(self.acct).action_approve_and_invoice()
+        self.assertTrue(pa3._cs_is_final())
+        hb = pa3.holdback_invoice_id
+        self.assertTrue(hb)
+        self.assertEqual(hb.state, "draft")
+        self.assertFalse(hb.is_move_sent)
+        self.assertFalse(pa3._cs_auto_release_holdback())
+        self.assertEqual(self._mail_count(), mails)
 
     def test_unbilled_credit_is_not_billed(self):
         """A credit is not Billed just because zero is greater than a

@@ -91,6 +91,28 @@ class CsProgressClaimWizard(models.TransientModel):
         except (TypeError, ValueError):
             return 10.0
 
+    def _cs_claimable_changes(self, project, cos, outside, prev):
+        """Changes Bill progress may put on the next claim."""
+        CO = self.env["cs.change.order"]
+        claim_moves = CO._cs_claim_move_ids(project)
+        cur = project.sudo().currency_id or self.env.company.currency_id
+        rnd = cur.rounding
+        prev_by_co = {
+            pl.change_order_id.id: pl.completed_to_date
+            for pl in prev.line_ids.filtered("change_order_id")}
+        claim_cos = (cos - outside) | prev.line_ids.mapped(
+            "change_order_id").sudo()
+        for co in outside:
+            if CO._cs_live_sale_order(co):
+                continue
+            done = prev_by_co.get(co.id, 0.0)
+            ceiling = co._cs_next_claim_ceiling(done, claim_moves, cur)
+            if (float_is_zero(done, precision_rounding=rnd)
+                    and float_is_zero(ceiling, precision_rounding=rnd)):
+                continue
+            claim_cos |= co
+        return claim_cos
+
     @api.model
     def _cs_project_cos(self, project):
         CO = self.env["cs.change.order"].sudo()
@@ -172,11 +194,12 @@ class CsProgressClaimWizard(models.TransientModel):
             prev_by_co = {
                 pl.change_order_id.id: pl.completed_to_date
                 for pl in prev.line_ids.filtered("change_order_id")}
-            # A sales-order change that was never on a claim stays out
-            # (`cos - outside`). One that a claim already billed stays, but
-            # only up to what a posted invoice has not already taken.
-            claim_cos = (cos - outside) | prev.line_ids.mapped(
-                "change_order_id").sudo()
+            # A sales-order change that was never on a claim stays out.
+            # One that a claim already billed stays, capped at the uninvoiced
+            # remainder. A change with no sales order but a partial posted
+            # invoice is offered for that remainder only.
+            claim_cos = self._cs_claimable_changes(
+                project, cos, outside, prev)
             CO = self.env["cs.change.order"]
             claim_moves = CO._cs_claim_move_ids(project)
             cur = project.sudo().currency_id or self.env.company.currency_id
@@ -237,8 +260,23 @@ class CsProgressClaimWizard(models.TransientModel):
                 - prev.earned_less_holdback
             wiz.new_percent = (completed / wiz.claimable_contract * 100.0
                                if wiz.claimable_contract else 0.0)
-            wiz.is_final = bool(wiz.claimable_contract) and float_compare(
-                wiz.new_percent, 100.0, precision_digits=2) >= 0
+            # Final means the job's billed-to-date would cover the revised
+            # contract, same figures as the Billing tab. percent_complete
+            # can read over 100 when a claim still carries a change that a
+            # sales order also bills, and that must not draft holdback.
+            CO = self.env["cs.change.order"]
+            snap = CO._cs_job_billing(
+                wiz.project_id,
+                header=completed,
+                claim_amounts={
+                    line.change_order_id.id: line.to_date
+                    for line in wiz.line_ids},
+            )
+            rnd_cov = (wiz.currency_id or self.env.company.currency_id).rounding
+            wiz.is_final = (
+                not float_is_zero(snap["revised"], precision_rounding=rnd_cov)
+                and CO._cs_covers(snap["billed_to_date"], snap["revised"],
+                                  rnd_cov))
             wiz.warning = wiz._cs_problem() or False
 
     def _cs_problem(self):
@@ -257,15 +295,17 @@ class CsProgressClaimWizard(models.TransientModel):
                          precision_rounding=rnd) < 0:
             return ("The base contract is already billed to %.1f%%. Enter "
                     "that or more." % self.previous_base_percent)
+        CO = self.env["cs.change.order"]
         for line in self.line_ids:
             if line.percent_done > 100.0 + 1e-6:
                 return "%s can't go over 100%%." % line.change_order_id.name
-            if float_compare(line.to_date, line.previous_billed,
-                             precision_rounding=rnd) < 0:
+            approved = line.contract_amount or 0.0
+            if CO._cs_regressed(line.to_date, line.previous_billed,
+                                approved, rnd):
                 return "%s is already billed to %.0f%%." % (
                     line.change_order_id.name, line.previous_percent)
-            if float_compare(line.to_date, line.billable_to_date,
-                             precision_rounding=rnd) > 0:
+            if CO._cs_past_ceiling(line.to_date, line.billable_to_date,
+                                   approved, rnd):
                 return ("%s already has the rest on a posted invoice."
                         % line.change_order_id.name)
         if float_compare(self.this_period, 0.0, precision_rounding=rnd) <= 0:
@@ -280,7 +320,8 @@ class CsProgressClaimWizard(models.TransientModel):
         prev = self.previous_claim_id
         prev_by_co = {pl.change_order_id.id: pl.completed_to_date
                       for pl in prev.line_ids.filtered("change_order_id")}
-        allowed = (cos - outside) | prev.line_ids.mapped("change_order_id")
+        allowed = self._cs_claimable_changes(
+            self.project_id, cos, outside, prev)
         CO = self.env["cs.change.order"]
         claim_moves = CO._cs_claim_move_ids(self.project_id)
         cur = self.currency_id or self.env.company.currency_id
@@ -353,13 +394,11 @@ class CsProgressClaimWizard(models.TransientModel):
                                       precision_rounding=rnd)):
                 continue
             co = line.change_order_id.sudo()
-            # Never bill a posted invoice's share of this change again.
-            this_period = line.this_period
+            # Keep a credit's this-period (negative). Clip it to the
+            # uninvoiced remainder, which is negative for a credit.
             room = line.billable_to_date - line.previous_billed
-            if float_compare(this_period, room, precision_rounding=rnd) > 0:
-                this_period = room
-            if float_compare(this_period, 0.0, precision_rounding=rnd) < 0:
-                this_period = 0.0
+            this_period = self.env["cs.change.order"]._cs_fit(
+                room, line.this_period, rnd)
             if (float_is_zero(this_period, precision_rounding=rnd)
                     and float_is_zero(line.previous_billed,
                                       precision_rounding=rnd)):
@@ -413,11 +452,12 @@ class CsProgressClaimWizardLine(models.TransientModel):
     percent_done = fields.Float(string="% done", digits=(16, 1))
 
     def _cs_cap_percent(self):
+        """Share of the change this claim may reach. 0 and negative ceilings
+        are real (nothing left, or a credit), not "no cap"."""
         self.ensure_one()
         if not self.contract_amount:
             return 0.0
-        return (self.billable_to_date / self.contract_amount * 100.0
-                if self.billable_to_date else 0.0)
+        return (self.billable_to_date or 0.0) / self.contract_amount * 100.0
     to_date = fields.Monetary(compute="_compute_amounts")
     this_period = fields.Monetary(string="This period",
                                   compute="_compute_amounts")
@@ -437,11 +477,13 @@ class CsProgressClaimWizardLine(models.TransientModel):
             rnd = cur.rounding
             to_date = cur.round(
                 line.contract_amount * (line.percent_done or 0.0) / 100.0)
-            ceiling = line.billable_to_date
-            if float_compare(to_date, ceiling, precision_rounding=rnd) > 0:
-                to_date = ceiling
-            if float_compare(to_date, line.previous_billed,
-                             precision_rounding=rnd) < 0:
-                to_date = line.previous_billed
-            line.to_date = to_date
-            line.this_period = to_date - line.previous_billed
+            # Closed interval between what the claim already billed and the
+            # ceiling. For a credit the ceiling is the more negative end.
+            low = min(line.previous_billed, line.billable_to_date)
+            high = max(line.previous_billed, line.billable_to_date)
+            if float_compare(to_date, high, precision_rounding=rnd) > 0:
+                to_date = high
+            elif float_compare(to_date, low, precision_rounding=rnd) < 0:
+                to_date = low
+            line.to_date = cur.round(to_date)
+            line.this_period = line.to_date - line.previous_billed
