@@ -1469,7 +1469,8 @@ class TestProgressBilling(TransactionCase):
             self.assertIn("progress claim", str(refused.exception))
             unchanged(posted=True)
         reversal = self.env["account.move.reversal"].with_context(
-            active_model="account.move", active_ids=[move.id]).create({})
+            active_model="account.move", active_ids=[move.id]).create({
+                "journal_id": move.journal_id.id})
         with self.assertRaises(AccessError) as refused:
             reversal.with_user(pm_books).refund_moves()
         self.assertIn("progress claim", str(refused.exception))
