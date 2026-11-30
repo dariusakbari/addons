@@ -53,6 +53,7 @@
                             <field name="contract_amount" column_invisible="1" force_save="1"/>
                             <field name="previous_billed" column_invisible="1" force_save="1"/>
                             <field name="previous_percent" column_invisible="1" force_save="1"/>
+                            <field name="billable_to_date" column_invisible="1" force_save="1"/>
                             <field name="co_number" string="CO"/>
                             <field name="percent_done" string="% done"/>
                             <field name="this_period" string="This period" sum="Changes"/>

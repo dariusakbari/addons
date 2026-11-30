@@ -123,16 +123,22 @@
             .btn-primary { min-height: 44px; }
         }
         .o_cs_changes { margin-top: 14px; }
-        .o_cs_co_where { word-break: break-word; }
-        // Desktop list: "Not billed yet" must fit. Title and Billed on can
-        // truncate; the change number keeps a short minimum so TMPL-CO-003
-        // is not the column that loses characters.
+        .o_cs_co_where { word-break: break-word; white-space: normal; }
+        // List columns are fixed by the width attribute. Billed on uses the
+        // space left after those columns and wraps instead of ellipsizing.
+        // The badge's own overflow rule would still clip "Not billed yet".
         .o_cs_billing_cos .o_list_table {
-            td.o_cs_co_num { min-width: 8.5rem; }
-            td.o_badge_cell {
+            td.o_badge_cell .badge {
                 overflow: visible;
                 text-overflow: clip;
-                .badge { white-space: nowrap; max-width: none; }
+                max-width: none;
+                white-space: nowrap;
+            }
+            td.o_cs_billed_on {
+                white-space: normal !important;
+                text-overflow: clip !important;
+                overflow: visible !important;
+                word-break: break-word;
             }
         }
     }

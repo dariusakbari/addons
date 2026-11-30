@@ -295,11 +295,13 @@
                         <field name="cs_billing_co_ids" nolabel="1" readonly="1" class="o_cs_billing_cos">
                             <list create="0" delete="0" default_order="name, id">
                                 <field name="currency_id" column_invisible="1"/>
-                                <field name="name" string="Change" class="o_cs_co_num"/>
+                                <!-- 140px fits "250752-CO-003" (101px in Noto Sans 14px) plus the first cell's padding. -->
+                                <field name="name" string="Change" width="140px"/>
                                 <field name="title"/>
                                 <field name="amount_approved" string="Amount"/>
-                                <field name="cs_bill_state" string="Billing" widget="badge" width="176px" decoration-success="cs_bill_state == 'billed'" decoration-warning="cs_bill_state == 'not_billed'"/>
-                                <field name="cs_billed_on" string="Billed on"/>
+                                <!-- 136px fits the "Not billed yet" badge (0.85em plus its padding). -->
+                                <field name="cs_bill_state" string="Billing" widget="badge" width="136px" decoration-success="cs_bill_state == 'billed'" decoration-warning="cs_bill_state == 'not_billed'"/>
+                                <field name="cs_billed_on" string="Billed on" class="o_cs_billed_on"/>
                             </list>
                             <kanban class="o_cs_sub_kanban" create="0">
                                 <templates><t t-name="card">

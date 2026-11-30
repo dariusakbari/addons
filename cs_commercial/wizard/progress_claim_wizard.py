@@ -1,6 +1,6 @@
 from odoo import api, fields, models
 from odoo.exceptions import UserError
-from odoo.tools import float_compare, float_round
+from odoo.tools import float_compare, float_is_zero, float_round
 
 # How the Bill progress screen builds a claim (see the notes file):
 # - The base contract is one line. "% complete" is the share of the
@@ -172,18 +172,32 @@ class CsProgressClaimWizard(models.TransientModel):
             prev_by_co = {
                 pl.change_order_id.id: pl.completed_to_date
                 for pl in prev.line_ids.filtered("change_order_id")}
+            # A sales-order change that was never on a claim stays out
+            # (`cos - outside`). One that a claim already billed stays, but
+            # only up to what a posted invoice has not already taken.
             claim_cos = (cos - outside) | prev.line_ids.mapped(
                 "change_order_id").sudo()
+            CO = self.env["cs.change.order"]
+            claim_moves = CO._cs_claim_move_ids(project)
+            cur = project.sudo().currency_id or self.env.company.currency_id
             cmds = [(5, 0, 0)]
             for co in claim_cos.sorted(lambda c: (c.name or "", c.id)):
                 done = prev_by_co.get(co.id, 0.0)
-                pct = (done / co.amount_approved * 100.0
-                       if co.amount_approved else 0.0)
+                ceiling = co._cs_next_claim_ceiling(done, claim_moves, cur)
+                rnd = cur.rounding
+                if (float_is_zero(done, precision_rounding=rnd)
+                        and float_is_zero(ceiling, precision_rounding=rnd)):
+                    continue
+                approved = co.amount_approved or 0.0
+                floor = (done / approved * 100.0) if approved else 0.0
+                cap = (ceiling / approved * 100.0) if approved else 0.0
+                pct = min(floor, cap) if approved else 0.0
                 cmds.append((0, 0, {
                     "change_order_id": co.id,
-                    "contract_amount": co.amount_approved,
+                    "contract_amount": approved,
                     "previous_billed": done,
-                    "previous_percent": pct,
+                    "previous_percent": floor,
+                    "billable_to_date": ceiling,
                     "percent_done": pct,
                 }))
             wiz.line_ids = cmds
@@ -195,7 +209,9 @@ class CsProgressClaimWizard(models.TransientModel):
         if self.input_mode != "percent":
             return
         for line in self.line_ids:
-            line.percent_done = max(self.percent_input, line.previous_percent)
+            floor = line.previous_percent or 0.0
+            cap = line._cs_cap_percent()
+            line.percent_done = min(max(self.percent_input, floor), cap)
 
     @api.depends("input_mode", "percent_input", "amount_input",
                  "line_ids.to_date", "line_ids.this_period", "project_id")
@@ -248,6 +264,10 @@ class CsProgressClaimWizard(models.TransientModel):
                              precision_rounding=rnd) < 0:
                 return "%s is already billed to %.0f%%." % (
                     line.change_order_id.name, line.previous_percent)
+            if float_compare(line.to_date, line.billable_to_date,
+                             precision_rounding=rnd) > 0:
+                return ("%s already has the rest on a posted invoice."
+                        % line.change_order_id.name)
         if float_compare(self.this_period, 0.0, precision_rounding=rnd) <= 0:
             return "Nothing new to bill yet."
         return ""
@@ -261,6 +281,10 @@ class CsProgressClaimWizard(models.TransientModel):
         prev_by_co = {pl.change_order_id.id: pl.completed_to_date
                       for pl in prev.line_ids.filtered("change_order_id")}
         allowed = (cos - outside) | prev.line_ids.mapped("change_order_id")
+        CO = self.env["cs.change.order"]
+        claim_moves = CO._cs_claim_move_ids(self.project_id)
+        cur = self.currency_id or self.env.company.currency_id
+        rnd = cur.rounding
         seen = set()
         for line in self.line_ids:
             co = line.change_order_id.sudo()
@@ -269,21 +293,38 @@ class CsProgressClaimWizard(models.TransientModel):
                 continue
             seen.add(co.id)
             done = prev_by_co.get(co.id, 0.0)
+            approved = co.amount_approved or 0.0
+            ceiling = co._cs_next_claim_ceiling(done, claim_moves, cur)
+            if (float_is_zero(done, precision_rounding=rnd)
+                    and float_is_zero(ceiling, precision_rounding=rnd)):
+                line.unlink()
+                continue
+            floor = (done / approved * 100.0) if approved else 0.0
+            cap = (ceiling / approved * 100.0) if approved else 0.0
+            pct = min(max(line.percent_done or 0.0, floor), cap)
             line.write({
-                "contract_amount": co.amount_approved,
+                "contract_amount": approved,
                 "previous_billed": done,
-                "previous_percent": (done / co.amount_approved * 100.0
-                                     if co.amount_approved else 0.0),
+                "previous_percent": floor,
+                "billable_to_date": ceiling,
+                "percent_done": pct,
             })
         missing = allowed.filtered(lambda c: c.id not in seen)
         for co in missing:
             done = prev_by_co.get(co.id, 0.0)
-            pct = done / co.amount_approved * 100.0 if co.amount_approved else 0.0
+            approved = co.amount_approved or 0.0
+            ceiling = co._cs_next_claim_ceiling(done, claim_moves, cur)
+            if (float_is_zero(done, precision_rounding=rnd)
+                    and float_is_zero(ceiling, precision_rounding=rnd)):
+                continue
+            floor = (done / approved * 100.0) if approved else 0.0
+            cap = (ceiling / approved * 100.0) if approved else 0.0
             self.env["cs.progress.claim.wizard.line"].create({
                 "wizard_id": self.id, "change_order_id": co.id,
-                "contract_amount": co.amount_approved,
-                "previous_billed": done, "previous_percent": pct,
-                "percent_done": pct})
+                "contract_amount": approved,
+                "previous_billed": done, "previous_percent": floor,
+                "billable_to_date": ceiling,
+                "percent_done": min(floor, cap)})
 
     # ------------------------------------------------------------------
     def action_send(self):
@@ -303,18 +344,33 @@ class CsProgressClaimWizard(models.TransientModel):
             "this_period_amount": self.base_this_period,
         })]
         seq = 20
+        cur = self.currency_id or self.env.company.currency_id
+        rnd = cur.rounding
         for line in self.line_ids.sorted(
                 lambda l: (l.change_order_id.name or "", l.id)):
-            if not line.to_date and not line.previous_billed:
+            if (float_is_zero(line.to_date, precision_rounding=rnd)
+                    and float_is_zero(line.previous_billed,
+                                      precision_rounding=rnd)):
                 continue
             co = line.change_order_id.sudo()
+            # Never bill a posted invoice's share of this change again.
+            this_period = line.this_period
+            room = line.billable_to_date - line.previous_billed
+            if float_compare(this_period, room, precision_rounding=rnd) > 0:
+                this_period = room
+            if float_compare(this_period, 0.0, precision_rounding=rnd) < 0:
+                this_period = 0.0
+            if (float_is_zero(this_period, precision_rounding=rnd)
+                    and float_is_zero(line.previous_billed,
+                                      precision_rounding=rnd)):
+                continue
             lines.append((0, 0, {
                 "sequence": seq, "item_no": co.name,
                 "description": "%s — %s" % (co.name, co.title or ""),
                 "change_order_id": co.id,
                 "scheduled_value": line.contract_amount,
                 "previous_completed": line.previous_billed,
-                "this_period_amount": line.this_period,
+                "this_period_amount": this_period,
             }))
             seq += 10
         pa = self.env["cs.payment.application"].create({
@@ -351,7 +407,17 @@ class CsProgressClaimWizardLine(models.TransientModel):
     contract_amount = fields.Monetary(string="Value", readonly=True)
     previous_billed = fields.Monetary(readonly=True)
     previous_percent = fields.Float(readonly=True)
+    billable_to_date = fields.Monetary(
+        readonly=True,
+        help="Highest to-date this claim may bill, after posted invoices.")
     percent_done = fields.Float(string="% done", digits=(16, 1))
+
+    def _cs_cap_percent(self):
+        self.ensure_one()
+        if not self.contract_amount:
+            return 0.0
+        return (self.billable_to_date / self.contract_amount * 100.0
+                if self.billable_to_date else 0.0)
     to_date = fields.Monetary(compute="_compute_amounts")
     this_period = fields.Monetary(string="This period",
                                   compute="_compute_amounts")
@@ -363,10 +429,19 @@ class CsProgressClaimWizardLine(models.TransientModel):
             line.co_number = co.name
             line.co_title = co.title
 
-    @api.depends("percent_done", "contract_amount", "previous_billed")
+    @api.depends("percent_done", "contract_amount", "previous_billed",
+                 "billable_to_date")
     def _compute_amounts(self):
         for line in self:
             cur = line.currency_id or self.env.company.currency_id
-            line.to_date = cur.round(
+            rnd = cur.rounding
+            to_date = cur.round(
                 line.contract_amount * (line.percent_done or 0.0) / 100.0)
-            line.this_period = line.to_date - line.previous_billed
+            ceiling = line.billable_to_date
+            if float_compare(to_date, ceiling, precision_rounding=rnd) > 0:
+                to_date = ceiling
+            if float_compare(to_date, line.previous_billed,
+                             precision_rounding=rnd) < 0:
+                to_date = line.previous_billed
+            line.to_date = to_date
+            line.this_period = to_date - line.previous_billed

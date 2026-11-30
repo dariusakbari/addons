@@ -601,6 +601,159 @@ class TestProgressBilling(TransactionCase):
         self.assertAlmostEqual(job2.cs_billed_to_date, 1000.0, places=2)
         self.assertAlmostEqual(job2.cs_billed_remaining, 3000.0, places=2)
 
+    def _plain_invoice(self, partner, lines):
+        """Posted customer invoice. `lines` are (name, price) product lines."""
+        self._ensure_income_account()
+        product = self.env.ref("cs_controls.product_change_order")
+        product.taxes_id = [(5, 0, 0)]
+        move = self.env["account.move"].create({
+            "move_type": "out_invoice",
+            "partner_id": partner.id,
+            "invoice_line_ids": [(0, 0, {
+                "product_id": product.id,
+                "name": name,
+                "quantity": 1.0,
+                "price_unit": price,
+            }) for name, price in lines],
+        })
+        move.action_post()
+        return move
+
+    def test_linked_invoice_does_not_count_unrelated_lines(self):
+        """(a) A sale line that is not invoiced does not pick up orphan
+        lines on a linked invoice. (b) With no sale line, a linked invoice
+        counts only when its single product line is this change."""
+        job = self._job("PB Orphans", 0.0, 0.0)
+        with_sale = self._co(job, 9500.0, "Sale line not invoiced")
+        with_sale.action_bill_via_sale()
+        mixed = self._plain_invoice(job.partner_id, [
+            ("Its work", 500.0), ("Unrelated", 9000.0)])
+        self.assertFalse(mixed.invoice_line_ids.sale_line_ids)
+        with_sale.invoice_ids = [(4, mixed.id)]
+        self.assertEqual(with_sale.cs_bill_state, "not_billed")
+        self.assertEqual(
+            with_sale.cs_billed_on,
+            "Sales order %s · not invoiced" % with_sale.sale_order_id.name)
+        self.assertEqual(job.cs_billed_to_date, 0.0)
+
+        bare = self._co(job, 10000.0, "No sale line")
+        both = self._plain_invoice(job.partner_id, [
+            ("The change", 3000.0), ("Unrelated", 7000.0)])
+        bare.invoice_ids = [(4, both.id)]
+        self.assertEqual(bare.cs_bill_state, "not_billed")
+        self.assertFalse(bare.cs_billed_on)
+        self.assertEqual(job.cs_billed_to_date, 0.0)
+
+        only = self._co(job, 3000.0, "The whole invoice")
+        single = self._plain_invoice(job.partner_id, [("Just this change", 3000.0)])
+        only.invoice_ids = [(4, single.id)]
+        self.assertEqual(only.cs_bill_state, "billed")
+        self.assertIn(single.name, only.cs_billed_on)
+        self.assertAlmostEqual(job.cs_billed_to_date, 3000.0, places=2)
+
+    def test_claim_plus_own_invoice_and_wizard_will_not_rebill(self):
+        """$5,000 on a claim for $2,000, then $3,000 posted on its own sale
+        line: billed to date includes both, and Bill progress cannot invoice
+        that $3,000 again. A $1,000 invoice leaves only the uninvoiced rest."""
+        self._ensure_income_account()
+        product = self.env.ref("cs_controls.product_change_order")
+        product.taxes_id = [(5, 0, 0)]
+        job = self._job("PB Split", 10000.0, 0.0)
+        co = self._co(job, 5000.0, "Claim then invoice")
+        pa = self.env["cs.payment.application"].with_user(self.pm).create({
+            "project_id": job.id,
+            "holdback_percent": 0.0,
+            "period_end": fields.Date.to_date("2026-11-01"),
+            "line_ids": [(0, 0, {
+                "sequence": 10, "item_no": co.name,
+                "description": co.name,
+                "change_order_id": co.id,
+                "scheduled_value": 5000.0,
+                "this_period_amount": 2000.0,
+            })],
+        })
+        self.assertEqual(pa.completed_to_date, 2000.0)
+        pa.action_submit()
+        pa.with_user(self.acct).action_approve_and_invoice()
+        co.action_bill_via_sale()
+        so = co.sale_order_id
+        so.action_confirm()
+        invoice = so._create_invoices()
+        invoice.invoice_line_ids.filtered(
+            lambda l: co.sale_line_id in l.sale_line_ids).write(
+                {"price_unit": 3000.0})
+        invoice.action_post()
+        cur = job.currency_id
+        self.assertEqual(co.cs_bill_state, "billed")
+        self.assertEqual(
+            co.cs_billed_on,
+            "Claim %s · Sales order %s · %s" % (pa.name, so.name, invoice.name))
+        self.assertAlmostEqual(job.cs_billed_to_date, 5000.0, places=2)
+        moves = self._move_ids()
+        claims = self._claim_ids()
+        wiz = self._wizard(job, percent=100)
+        self.assertEqual(self._move_ids(), moves)
+        self.assertEqual(self._claim_ids(), claims)
+        co_line = wiz.line_ids.filtered(lambda l: l.change_order_id == co)
+        self.assertTrue(co_line)
+        self.assertEqual(co_line.billable_to_date, 2000.0)
+        self.assertEqual(co_line.this_period, 0.0)
+        # The screen may try to push the line to 100%. Send must not.
+        co_line.percent_done = 100.0
+        action = wiz.action_send()
+        new = self.env["cs.payment.application"].browse(action["res_id"])
+        sent = new.line_ids.filtered(lambda l: l.change_order_id == co)
+        self.assertEqual(sent.this_period_amount, 0.0)
+        new.with_user(self.acct).action_approve_and_invoice()
+        names = new.invoice_id.invoice_line_ids.mapped("name")
+        self.assertFalse(any(co.name in (n or "") and abs(
+            new.invoice_id.invoice_line_ids.filtered(
+                lambda l: co.name in (l.name or "")).price_unit) > 0
+            for n in names))
+        billed_co = new.invoice_id.invoice_line_ids.filtered(
+            lambda l: co.name in (l.name or ""))
+        self.assertFalse(billed_co)
+        wiz.unlink()
+
+        job2 = self._job("PB Split Partial", 10000.0, 0.0)
+        co2 = self._co(job2, 5000.0, "Partly invoiced remainder")
+        pa2 = self.env["cs.payment.application"].with_user(self.pm).create({
+            "project_id": job2.id,
+            "holdback_percent": 0.0,
+            "period_end": fields.Date.to_date("2026-11-02"),
+            "line_ids": [(0, 0, {
+                "sequence": 10, "item_no": co2.name,
+                "description": co2.name,
+                "change_order_id": co2.id,
+                "scheduled_value": 5000.0,
+                "this_period_amount": 2000.0,
+            })],
+        })
+        pa2.action_submit()
+        pa2.with_user(self.acct).action_approve_and_invoice()
+        co2.action_bill_via_sale()
+        so2 = co2.sale_order_id
+        so2.action_confirm()
+        inv2 = so2._create_invoices()
+        inv2.invoice_line_ids.write({"price_unit": 1000.0})
+        inv2.action_post()
+        self.assertEqual(co2.cs_bill_state, "not_billed")
+        self.assertEqual(
+            co2.cs_billed_on,
+            "%s of %s on Claim %s · Sales order %s · %s" % (
+                cur.format(3000.0), cur.format(5000.0),
+                pa2.name, so2.name, inv2.name))
+        self.assertAlmostEqual(job2.cs_billed_to_date, 3000.0, places=2)
+        wiz2 = self._wizard(job2, percent=100)
+        line2 = wiz2.line_ids.filtered(lambda l: l.change_order_id == co2)
+        self.assertEqual(line2.billable_to_date, 4000.0)
+        self.assertEqual(line2.this_period, 2000.0)
+        line2.percent_done = 100.0
+        new2 = self.env["cs.payment.application"].browse(
+            wiz2.action_send()["res_id"])
+        sent2 = new2.line_ids.filtered(lambda l: l.change_order_id == co2)
+        self.assertEqual(sent2.this_period_amount, 2000.0)
+
     def test_unbilled_credit_is_not_billed(self):
         """A credit is not Billed just because zero is greater than a
         negative approved amount. It is not added into billed to date.

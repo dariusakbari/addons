@@ -677,6 +677,33 @@ class CsChangeOrder(models.Model):
                              precision_rounding=rounding) >= 0
 
     @api.model
+    def _cs_room(self, approved, already, rounding):
+        """How much of `approved` is not already covered, same sign."""
+        if float_is_zero(approved, precision_rounding=rounding):
+            return 0.0
+        if float_is_zero(already, precision_rounding=rounding):
+            return approved
+        if self._cs_covers(already, approved, rounding):
+            return 0.0
+        same = (already > 0 and approved > 0) or (already < 0 and approved < 0)
+        if not same:
+            return approved
+        return approved - already
+
+    @api.model
+    def _cs_fit(self, room, amount, rounding):
+        """Clip `amount` so it stays inside `room`, same sign."""
+        if (float_is_zero(room, precision_rounding=rounding)
+                or float_is_zero(amount, precision_rounding=rounding)):
+            return 0.0
+        same = (room > 0 and amount > 0) or (room < 0 and amount < 0)
+        if not same:
+            return 0.0
+        if self._cs_covers(amount, room, rounding):
+            return room
+        return amount
+
+    @api.model
     def _cs_live_sale_order(self, co):
         so = (co.sale_order_id or co.sale_line_id.order_id).sudo()
         if so and so.state != "cancel":
@@ -750,25 +777,27 @@ class CsChangeOrder(models.Model):
             invoiced = cur.round(sum(
                 self._cs_untaxed(inv_line) for inv_line in invoiced_lines))
             has_document = bool(
-                so or invoiced_lines or line or co.invoice_ids.filtered(
+                so or line or co.invoice_ids.filtered(
                     lambda m: m.state != "cancel" and m.id not in claim_move_ids))
             approved = co.amount_approved or 0.0
-            if on_claim:
-                # Already inside the claim's completed-to-date. Do not add
-                # the sales order or its invoice on top.
-                counted = claim_amt
-                add = 0.0
+            # The claim header already contains claim_amt. Add only the
+            # posted invoice portion that still fits under the approved amount.
+            room = self._cs_room(approved, claim_amt if on_claim else 0.0, rnd)
+            add = cur.round(self._cs_fit(room, invoiced, rnd))
+            counted = (claim_amt if on_claim else 0.0) + add
+            if on_claim and not float_is_zero(add, precision_rounding=rnd):
+                where = self._cs_claim_and_invoice_where(
+                    line, so, invoiced_lines.move_id, counted, approved, cur, rnd)
+            elif on_claim:
                 if self._cs_covers(claim_amt, approved, rnd):
                     where = self._cs_claim_where(line)
                 else:
                     where = "%s of %s on Claim %s" % (
                         cur.format(claim_amt), cur.format(approved),
                         line.application_id.name)
-            elif not float_is_zero(invoiced, precision_rounding=rnd):
-                counted = invoiced
-                add = invoiced
+            elif not float_is_zero(add, precision_rounding=rnd):
                 where = self._cs_invoice_where(
-                    so, invoiced_lines.move_id, invoiced, approved, cur, rnd)
+                    so, invoiced_lines.move_id, counted, approved, cur, rnd)
             elif co.state in ("billed", "paid", "closed") and not has_document:
                 counted = approved
                 add = counted
@@ -816,35 +845,63 @@ class CsChangeOrder(models.Model):
 
     @api.model
     def _cs_posted_change_lines(self, co, claim_move_ids):
-        """Posted invoice lines that bill this change, not the rest of the order.
+        """Posted invoice lines that bill this change, and no others.
 
-        A draft invoice flagged sent is not invoiced. Odoo 19 sets that flag
-        while preparing a send, including on a draft, so only a posted move
-        counts.
+        A sale line counts only its own invoice lines. Orphan product lines
+        on a linked invoice are not this change. With no sale line, a linked
+        invoice counts only when its single product line has no sale line of
+        its own, so an unrelated line cannot be attributed by accident.
+        A draft invoice flagged sent is not invoiced.
         """
         co = co.sudo()
         lines = self.env["account.move.line"].sudo()
         sale_line = co.sale_line_id
         if sale_line:
             lines |= sale_line.invoice_lines
-        for move in co.invoice_ids:
-            if move.state != "posted" or move.id in claim_move_ids:
-                continue
-            product_lines = move.invoice_line_ids.filtered(
-                lambda l: l.display_type == "product")
-            if sale_line:
-                owned = product_lines.filtered(
-                    lambda l: sale_line in l.sale_line_ids)
-                if owned:
-                    lines |= owned
-                else:
-                    lines |= product_lines.filtered(lambda l: not l.sale_line_ids)
-            else:
-                lines |= product_lines.filtered(lambda l: not l.sale_line_ids)
+        else:
+            for move in co.invoice_ids:
+                if move.state != "posted" or move.id in claim_move_ids:
+                    continue
+                product_lines = move.invoice_line_ids.filtered(
+                    lambda l: l.display_type == "product")
+                orphans = product_lines.filtered(lambda l: not l.sale_line_ids)
+                # Another product line, or more than one orphan, cannot be
+                # split safely between this change and unrelated work.
+                if len(product_lines) == 1 and len(orphans) == 1:
+                    lines |= orphans
         return lines.filtered(
             lambda l: l.move_id.state == "posted"
             and l.move_id.id not in claim_move_ids
             and l.display_type == "product")
+
+    @api.model
+    def _cs_claim_move_ids(self, project):
+        PA = self.env["cs.payment.application"].sudo()
+        if not project or not isinstance(project.id, int):
+            return set()
+        claim_moves = PA.search([
+            ("project_id", "=", project.id),
+            "|", ("invoice_id", "!=", False),
+            ("holdback_invoice_id", "!=", False),
+        ])
+        return set(claim_moves.mapped("invoice_id").ids) | set(
+            claim_moves.mapped("holdback_invoice_id").ids)
+
+    def _cs_next_claim_ceiling(self, claim_amt, claim_move_ids, currency):
+        """Highest to-date the next claim may carry for this change.
+
+        Posted non-claim invoices already billed some of it, so the claim
+        cannot bill that part again. The amount already on the claim stays.
+        """
+        self.ensure_one()
+        rnd = currency.rounding
+        invoiced = currency.round(sum(
+            self._cs_untaxed(line)
+            for line in self._cs_posted_change_lines(self, claim_move_ids)))
+        approved = self.amount_approved or 0.0
+        room = self._cs_room(approved, claim_amt or 0.0, rnd)
+        still_open = currency.round(room - self._cs_fit(room, invoiced, rnd))
+        return currency.round((claim_amt or 0.0) + still_open)
 
     @api.model
     def _cs_untaxed(self, line):
@@ -871,6 +928,27 @@ class CsChangeOrder(models.Model):
             return place
         return "%s of %s on %s" % (
             cur.format(amount), cur.format(approved), place)
+
+    @api.model
+    def _cs_claim_and_invoice_where(self, line, so, moves, counted, approved,
+                                    cur, rounding):
+        """Claim plus the sales order and invoice, partial when not covered."""
+        pa = line.application_id.sudo()
+        bits = ["Claim %s" % pa.name]
+        if so and so.name and so.name != "/":
+            bits.append("Sales order %s" % so.name)
+        names = []
+        for move in moves.sorted(lambda m: (m.name or "", m.id)):
+            if (move.state == "posted" and move.name and move.name != "/"
+                    and move != pa.invoice_id):
+                names.append(move.name)
+        if names:
+            bits.append(", ".join(dict.fromkeys(names)))
+        place = " · ".join(bits)
+        if self._cs_covers(counted, approved, rounding):
+            return place
+        return "%s of %s on %s" % (
+            cur.format(counted), cur.format(approved), place)
 
 
 class CsPaymentApplicationLine(models.Model):
