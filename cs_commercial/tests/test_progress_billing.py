@@ -1183,12 +1183,12 @@ class TestProgressBilling(TransactionCase):
         self.assertEqual(
             self.env["cs.change.order"]._cs_job_billing(job)["last"], pa4)
         self.assertEqual(pa1.this_period, 30000)
-        self.assertEqual(pa1.invoice_id.amount_untaxed, 27000)
+        self.assertEqual(pa1.sudo().invoice_id.amount_untaxed, 27000)
         self.assertEqual(pa2.previous_completed, 30000)
-        self.assertEqual(pa2.invoice_id.amount_untaxed, 27000)
+        self.assertEqual(pa2.sudo().invoice_id.amount_untaxed, 27000)
         self.assertEqual(pa3.previous_completed, 60000)
         self.assertEqual(pa3.this_period, 20000)
-        self.assertEqual(pa3.invoice_id.amount_untaxed, 18000)
+        self.assertEqual(pa3.sudo().invoice_id.amount_untaxed, 18000)
 
     def test_in_order_claims_holdback_and_cancel(self):
         """30 / 60 / 85 / 100 in order. Holdback stays a draft, and only at
@@ -1359,12 +1359,12 @@ class TestProgressBilling(TransactionCase):
                     self.env.ref("cs_core.group_cs_admin").id,
                 ])],
             })
-        with self.assertRaises(AccessError):
-            pa.with_user(self.pm).unlink()
-        with self.assertRaises(AccessError):
-            pa.with_user(self.acct).unlink()
-        with self.assertRaises(ValidationError):
-            pa.with_user(admin).unlink()
+        # The unlink guard runs first, for every user, while the claim is
+        # still invoiced. The refusal is that guard, not the access rule.
+        for user in (self.pm, self.acct, admin):
+            with self.assertRaises(ValidationError) as refused:
+                pa.with_user(user).unlink()
+            self.assertIn("cannot be deleted", str(refused.exception))
         self.assertTrue(pa.exists())
         self.assertEqual(invoice.amount_untaxed, 18000)
         pa.with_user(self.acct).write({
@@ -1373,3 +1373,157 @@ class TestProgressBilling(TransactionCase):
         self.assertFalse(pa.invoice_id)
         pa.with_user(admin).unlink()
         self.assertFalse(pa.exists())
+
+    def test_direct_state_write_cannot_skip_the_period_order(self):
+        """A draft created before a later claim was billed must not be
+        submitted, approved or invoiced by writing state on its own."""
+        job = self._job("PB State Order", 100000.0, 10.0)
+        early = self.env["cs.payment.application"].with_user(self.pm).create({
+            "project_id": job.id,
+            "completed_to_date": 10000.0,
+            "period_end": fields.Date.to_date("2026-11-01"),
+        })
+        later = self._pa(job, 30000.0, "11-20", "invoiced")
+        self.assertEqual(later.state, "invoiced")
+        self.assertEqual(early.state, "draft")
+
+        with self.assertRaises(ValidationError):
+            early.with_user(self.pm).write({"state": "submitted"})
+        self.assertEqual(early.state, "draft")
+        with self.assertRaises(ValidationError):
+            early.action_submit()
+        self.assertEqual(early.state, "draft")
+        with self.assertRaises(AccessError):
+            early.with_user(self.pm).write({"state": "approved"})
+        with self.assertRaises(ValidationError):
+            early.with_user(self.acct).write({"state": "approved"})
+        with self.assertRaises(ValidationError):
+            early.with_user(self.acct).write({"state": "invoiced"})
+        self.assertEqual(early.state, "draft")
+        with self.assertRaises(ValidationError):
+            early.with_user(self.acct).action_approve()
+        self.assertEqual(early.state, "draft")
+
+        # A claim that does sort after the last one can still be submitted
+        # and approved by a direct state write.
+        nxt = self.env["cs.payment.application"].with_user(self.pm).create({
+            "project_id": job.id,
+            "completed_to_date": 50000.0,
+            "period_end": fields.Date.to_date("2026-12-01"),
+        })
+        nxt.with_user(self.pm).write({"state": "submitted"})
+        self.assertEqual(nxt.state, "submitted")
+        nxt.with_user(self.acct).write({"state": "approved"})
+        self.assertEqual(nxt.state, "approved")
+        self.assertEqual(early.state, "draft")
+
+    def test_pm_cannot_revert_claim_by_touching_the_invoice(self):
+        """Invoice rights do not let a project manager cancel, reset, delete,
+        edit or credit a claim invoice or its holdback invoice. The claim
+        stays invoiced and keeps the link. An ordinary invoice still cancels.
+        Accounting can still cancel the claim invoice, which reverts the claim."""
+        pm_books = self.env["res.users"].with_context(
+            no_reset_password=True).create({
+                "name": "pb_pm_books",
+                "login": "pb_pm_books",
+                "email": "pb_pm_books@example.com",
+                "group_ids": [(6, 0, [
+                    self.env.ref("base.group_user").id,
+                    self.env.ref("cs_core.group_cs_pm").id,
+                    self.env.ref("project.group_project_manager").id,
+                    self.env.ref("account.group_account_invoice").id,
+                ])],
+            })
+        job = self._job("PB Invoice Lock", 100000.0, 10.0)
+        pa = self.env["cs.payment.application"].browse(
+            self._send(job, 20, "2026-11-01").id)
+        move = pa.invoice_id
+        self.assertEqual(pa.state, "invoiced")
+        self.assertEqual(move.state, "draft")
+
+        def unchanged(posted=False):
+            self.assertEqual(pa.state, "invoiced")
+            self.assertEqual(pa.invoice_id, move)
+            self.assertEqual(move.state, "posted" if posted else "draft")
+
+        for attempt in (
+                lambda: move.with_user(pm_books).write({"ref": "pm edit"}),
+                lambda: move.with_user(pm_books).button_cancel(),
+                lambda: move.with_user(pm_books).unlink(),
+                lambda: move.with_user(pm_books)._reverse_moves()):
+            with self.assertRaises(AccessError) as refused:
+                attempt()
+            self.assertIn("progress claim", str(refused.exception))
+            unchanged()
+
+        self._ensure_income_account()
+        move.with_user(self.acct).action_post()
+        self.assertEqual(move.state, "posted")
+        for attempt in (
+                lambda: move.with_user(pm_books).button_draft(),
+                lambda: move.with_user(pm_books).button_cancel(),
+                lambda: move.with_user(pm_books).action_post(),
+                lambda: move.with_user(pm_books)._reverse_moves()):
+            with self.assertRaises(AccessError) as refused:
+                attempt()
+            self.assertIn("progress claim", str(refused.exception))
+            unchanged(posted=True)
+        reversal = self.env["account.move.reversal"].with_context(
+            active_model="account.move", active_ids=[move.id]).create({})
+        with self.assertRaises(AccessError) as refused:
+            reversal.with_user(pm_books).refund_moves()
+        self.assertIn("progress claim", str(refused.exception))
+        unchanged(posted=True)
+        self.assertFalse(self.env["account.move"].search([
+            ("reversed_entry_id", "=", move.id)]))
+
+        self._ensure_income_account()
+        product = self.env["cs.payment.application"]._cs_progress_product()
+        product.taxes_id = [(5, 0, 0)]
+        other = self.env["account.move"].with_user(pm_books).create({
+            "move_type": "out_invoice",
+            "partner_id": self.client.id,
+            "invoice_line_ids": [(0, 0, {
+                "product_id": product.id,
+                "name": "Not a claim",
+                "quantity": 1.0,
+                "price_unit": 25.0,
+            })],
+        })
+        other.button_cancel()
+        self.assertEqual(other.state, "cancel")
+        unchanged(posted=True)
+
+        acct_job = self._job("PB Acct Cancels Invoice", 100000.0, 10.0)
+        acct_pa = self.env["cs.payment.application"].browse(
+            self._send(acct_job, 20, "2026-11-04").id)
+        acct_move = acct_pa.invoice_id
+        acct_move.with_user(self.acct).button_cancel()
+        self.assertEqual(acct_move.state, "cancel")
+        self.assertEqual(acct_pa.state, "approved")
+        self.assertFalse(acct_pa.invoice_id)
+
+        hb_job = self._job("PB Holdback Invoice Lock", 100000.0, 10.0)
+        hb_pa = self.env["cs.payment.application"].browse(
+            self._send(hb_job, 100, "2026-11-05").id)
+        holdback = hb_pa.holdback_invoice_id
+        self.assertTrue(holdback)
+        self.assertTrue(hb_pa.holdback_released)
+        self.assertEqual(holdback.state, "draft")
+        for attempt in (
+                lambda: holdback.with_user(pm_books).button_cancel(),
+                lambda: holdback.with_user(pm_books).write({"ref": "pm"}),
+                lambda: holdback.with_user(pm_books).unlink()):
+            with self.assertRaises(AccessError) as refused:
+                attempt()
+            self.assertIn("progress claim", str(refused.exception))
+        self.assertEqual(hb_pa.state, "invoiced")
+        self.assertEqual(hb_pa.holdback_invoice_id, holdback)
+        self.assertTrue(hb_pa.holdback_released)
+        self.assertEqual(hb_pa.invoice_id.state, "draft")
+        holdback.with_user(self.acct).button_cancel()
+        self.assertEqual(holdback.state, "cancel")
+        self.assertFalse(hb_pa.holdback_invoice_id)
+        self.assertFalse(hb_pa.holdback_released)
+        self.assertEqual(hb_pa.state, "invoiced")
+        self.assertTrue(hb_pa.invoice_id)

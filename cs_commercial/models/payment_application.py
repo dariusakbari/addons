@@ -1,6 +1,6 @@
 from datetime import date
 
-from odoo import api, fields, models
+from odoo import SUPERUSER_ID, api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 from odoo.tools import float_compare, float_is_zero
 
@@ -391,12 +391,26 @@ class CsPaymentApplication(models.Model):
             self._cs_check_accounting("approve or invoice")
 
     def _cs_assert_write_stays_after_last(self, vals):
-        """Check the dates this write would store, before anything is saved."""
-        if not ({"period_end", "date_application", "project_id"} & set(vals)):
+        """Check the dates this write would store, before anything is saved.
+
+        A direct state write is included. Submit, approve and the buttons
+        already check; writing state on its own must not skip that, or a
+        draft whose Period to is before the last billed claim can be marked
+        submitted or approved anyway.
+        """
+        new_state = vals.get("state")
+        entering = new_state in ("submitted", "approved", "invoiced")
+        dates_changed = bool(
+            {"period_end", "date_application", "project_id"} & set(vals))
+        if not dates_changed and not entering:
             return
         Project = self.env["project.project"]
         for rec in self:
-            if rec.state in _BILLED_STATES or rec.state == "cancelled":
+            # Already approved or invoiced. Becoming invoiced is not a new
+            # place in the order, and the dates on those claims are frozen.
+            if rec.state in _BILLED_STATES:
+                continue
+            if rec.state == "cancelled" and not entering:
                 continue
             project = rec.project_id
             if vals.get("project_id"):
@@ -1226,8 +1240,46 @@ class CsPaymentApplicationLine(models.Model):
 class AccountMove(models.Model):
     """Keep a Payment Application in sync with its invoice: if the invoice is
     cancelled or deleted, revert the application so it can be re-billed and
-    isn't left stranded in the 'invoiced' state."""
+    isn't left stranded in the 'invoiced' state.
+
+    That revert is sudo, so it is only reached after the acting user is
+    checked. A project manager with invoice rights must not clear the claim
+    by cancelling, resetting, deleting, editing or crediting the invoice.
+    Other customer invoices are not claim invoices and are left alone.
+    """
     _inherit = "account.move"
+
+    def _cs_linked_claim_ids(self):
+        """Ids of these moves that are a claim invoice or a holdback invoice."""
+        ids = [move_id for move_id in self.ids if isinstance(move_id, int)]
+        if not ids:
+            return set()
+        claims = self.env["cs.payment.application"].sudo().search([
+            "|", ("invoice_id", "in", ids),
+            ("holdback_invoice_id", "in", ids),
+        ])
+        return (set(claims.mapped("invoice_id").ids)
+                | set(claims.mapped("holdback_invoice_id").ids))
+
+    def _cs_check_claim_invoice_actor(self):
+        """Refuse the change unless this user may rewrite the claim.
+
+        sudo and the superuser are the server itself (the revert, installs).
+        Construction Accounting and a Construction Administrator are the
+        people who post, correct and roll back a claim invoice.
+        """
+        # sudo, and the system user the server uses for its own work.
+        # A signed-in project manager is neither.
+        if self.env.su or self.env.uid == SUPERUSER_ID:
+            return
+        if not (set(self.ids) & self._cs_linked_claim_ids()):
+            return
+        user = self.env.user
+        if any(user.has_group(group) for group in _ACCOUNTING_GROUPS):
+            return
+        raise AccessError(
+            "Only Construction Accounting or a Construction Administrator "
+            "can change an invoice raised from a progress claim.")
 
     def _cs_revert_applications(self, move_ids):
         PA = self.env["cs.payment.application"].sudo()
@@ -1241,6 +1293,7 @@ class AccountMove(models.Model):
                       "holdback_released": False})
 
     def write(self, vals):
+        self._cs_check_claim_invoice_actor()
         res = super().write(vals)
         if vals.get("state") == "cancel":
             self._cs_revert_applications(self.ids)
@@ -1249,11 +1302,26 @@ class AccountMove(models.Model):
     def button_draft(self):
         # Resetting the linked invoice to draft also reverts the application,
         # so a corrected invoice can be regenerated cleanly.
+        self._cs_check_claim_invoice_actor()
         res = super().button_draft()
         self._cs_revert_applications(self.ids)
         return res
 
+    def button_cancel(self):
+        self._cs_check_claim_invoice_actor()
+        return super().button_cancel()
+
+    def action_post(self):
+        self._cs_check_claim_invoice_actor()
+        return super().action_post()
+
+    def _reverse_moves(self, default_values_list=None, cancel=False):
+        self._cs_check_claim_invoice_actor()
+        return super()._reverse_moves(
+            default_values_list=default_values_list, cancel=cancel)
+
     def unlink(self):
+        self._cs_check_claim_invoice_actor()
         move_ids = self.ids
         # Revert links before the rows disappear (state won't auto-revert).
         self._cs_revert_applications(move_ids)
