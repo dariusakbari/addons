@@ -195,18 +195,21 @@ class TestProgressBilling(TransactionCase):
         with self.assertRaises(Exception):
             pa2.action_release_holdback()
         self.assertIn(pa2.invoice_id, co1.invoice_ids)
-        # Billing tab: the sales-order change counts in billed to date, once.
-        # Holdback stays on the claim total (110,000), not the sales order.
+        # The claim billed 110,000. co2 is only on a draft quote, so it is
+        # not billed yet and stays in left to bill. Holdback stays on the
+        # claim total.
         job = self.job.with_user(self.pm)
-        self.assertEqual(job.cs_billed_to_date, 115000)
-        self.assertEqual(job.cs_billed_remaining, 0)
-        self.assertAlmostEqual(job.cs_billed_percent, 100.0)
+        self.assertEqual(job.cs_billed_to_date, 110000)
+        self.assertEqual(job.cs_billed_remaining, 5000)
+        self.assertAlmostEqual(job.cs_billed_percent, 110000 / 115000 * 100)
         self.assertEqual(job.cs_holdback_withheld, 11000)
         self.assertIn("Draft", job.cs_holdback_invoice_status)
         self.assertEqual(co1.cs_bill_state, "billed")
         self.assertIn("Claim", co1.cs_billed_on)
-        self.assertEqual(co2.cs_bill_state, "billed")
-        self.assertIn(co2.sale_order_id.name, co2.cs_billed_on)
+        self.assertEqual(co2.cs_bill_state, "not_billed")
+        self.assertEqual(
+            co2.cs_billed_on,
+            "Sales order %s · not invoiced" % co2.sale_order_id.name)
 
     def test_amount_mode_and_third_claim_via_wizard(self):
         for amount in (30000, 20000, 30000):
@@ -434,10 +437,123 @@ class TestProgressBilling(TransactionCase):
         # The progress invoice is the only new move.
         self.assertEqual(self._move_ids() - moves, {pa.invoice_id.id})
         job_pm = job.with_user(self.pm)
-        self.assertAlmostEqual(job_pm.cs_billed_to_date, 54840.24, places=2)
-        self.assertAlmostEqual(job_pm.cs_billed_remaining, 5000.0, places=2)
+        # Draft quote: not in billed to date. The claim's 20,000 is.
+        self.assertEqual(job_pm.cs_billed_to_date, 20000.0)
+        self.assertAlmostEqual(job_pm.cs_billed_remaining, 39840.24, places=2)
         self.assertEqual(job_pm.cs_holdback_withheld, 2000.0)
+        self.assertEqual(co.cs_bill_state, "not_billed")
+        self.assertEqual(
+            co.cs_billed_on,
+            "Sales order %s · not invoiced" % co.sale_order_id.name)
+
+    def test_draft_quote_is_not_billed_until_invoiced(self):
+        """A change only on a sales order, including a draft quote, stays
+        Not billed yet. Posting or sending the invoice counts it. Bill
+        progress still will not put it on a claim. Writing the change
+        updates the Billing figures without a manual cache clear."""
+        self._ensure_income_account()
+        job = self._job("PB Draft Quote", 10000.0, 0.0)
+        self.assertEqual(job.cs_billed_to_date, 0.0)
+        self.assertEqual(job.cs_billed_remaining, 10000.0)
+        co = self._co(job, 2400.0, "On a draft quote")
+        self.assertEqual(job.cs_billing_co_ids, co)
+        self.assertAlmostEqual(job.cs_billed_remaining, 12400.0)
+        self.assertEqual(job.cs_billed_to_date, 0.0)
+        self.assertEqual(co.cs_bill_state, "not_billed")
+        co.action_bill_via_sale()
+        self.assertEqual(co.cs_bill_state, "not_billed")
+        self.assertEqual(
+            co.cs_billed_on,
+            "Sales order %s · not invoiced" % co.sale_order_id.name)
+        self.assertEqual(job.cs_billed_to_date, 0.0)
+        self.assertAlmostEqual(job.cs_billed_remaining, 12400.0)
+        wiz = self._wizard(job, percent=50)
+        self.assertNotIn(co, wiz.line_ids.change_order_id)
+        wiz.unlink()
+        so = co.sale_order_id
+        so.action_confirm()
+        self.assertEqual(co.cs_bill_state, "not_billed")
+        self.assertEqual(job.cs_billed_to_date, 0.0)
+        invoice = so._create_invoices()
+        invoice.action_post()
         self.assertEqual(co.cs_bill_state, "billed")
+        self.assertIn(so.name, co.cs_billed_on)
+        self.assertIn(invoice.name, co.cs_billed_on)
+        self.assertNotIn("not invoiced", co.cs_billed_on)
+        self.assertAlmostEqual(job.cs_billed_to_date, 2400.0)
+        self.assertAlmostEqual(job.cs_billed_remaining, 10000.0)
+
+    def test_partial_claim_and_draft_quote_on_example_job(self):
+        """125 Example Rd shape: 125,000 original, 8,500 with 3,400 on the
+        claim, 2,400 on a draft quote. The 3,400 stays inside billed to
+        date; the quote does not."""
+        job = self._job("125 Example Rd", 125000.0, 0.0)
+        job.cs_code = "TMPL"
+        partial = self._co(job, 8500.0, "Partly on the claim")
+        quote = self._co(job, 2400.0, "Draft quote only")
+        pa = self.env["cs.payment.application"].with_user(self.pm).create({
+            "project_id": job.id,
+            "holdback_percent": 0.0,
+            "period_end": fields.Date.to_date("2026-11-11"),
+            "line_ids": [
+                (0, 0, {
+                    "sequence": 10, "item_no": "1",
+                    "description": "Base contract",
+                    "scheduled_value": 125000.0,
+                    "this_period_amount": 50000.0,
+                }),
+                (0, 0, {
+                    "sequence": 20, "item_no": partial.name,
+                    "description": "%s — %s" % (partial.name, partial.title),
+                    "change_order_id": partial.id,
+                    "scheduled_value": 8500.0,
+                    "this_period_amount": 3400.0,
+                }),
+            ],
+        })
+        self.assertEqual(pa.completed_to_date, 53400.0)
+        pa.action_submit()
+        pa.with_user(self.acct).action_approve_and_invoice()
+        quote.action_bill_via_sale()
+        cur = job.currency_id
+        job_pm = job.with_user(self.pm)
+        self.assertAlmostEqual(job_pm.cs_contract_value, 135900.0, places=2)
+        self.assertEqual(job_pm.cs_billed_to_date, 53400.0)
+        self.assertAlmostEqual(job_pm.cs_billed_remaining, 82500.0, places=2)
+        self.assertAlmostEqual(
+            job_pm.cs_billed_percent, 53400.0 / 135900.0 * 100.0, places=4)
+        self.assertEqual(partial.cs_bill_state, "not_billed")
+        self.assertEqual(
+            partial.cs_billed_on,
+            "%s of %s on Claim %s" % (
+                cur.format(3400.0), cur.format(8500.0), pa.name))
+        self.assertEqual(quote.cs_bill_state, "not_billed")
+        self.assertEqual(
+            quote.cs_billed_on,
+            "Sales order %s · not invoiced" % quote.sale_order_id.name)
+        wiz = self._wizard(job, percent=100)
+        self.assertNotIn(quote, wiz.line_ids.change_order_id)
+        self.assertIn(partial, wiz.line_ids.change_order_id)
+        wiz.unlink()
+
+    def test_unbilled_credit_is_not_billed(self):
+        """A credit is not Billed just because zero is greater than a
+        negative approved amount. It is not added into billed to date.
+        A change marked billed with no document still says Marked billed."""
+        job = self._job("PB Credit", 10000.0, 0.0)
+        credit = self._co(job, -1000.0, "Credit not billed")
+        self.assertEqual(credit.cs_bill_state, "not_billed")
+        self.assertFalse(credit.cs_billed_on)
+        self.assertEqual(job.cs_billed_to_date, 0.0)
+        self.assertAlmostEqual(job.cs_contract_value, 9000.0, places=2)
+        self.assertAlmostEqual(job.cs_billed_remaining, 9000.0, places=2)
+        marked = self.env["cs.change.order"].create({
+            "project_id": job.id, "title": "Closed on paper",
+            "state": "billed", "amount_approved": 50.0})
+        self.assertEqual(marked.cs_bill_state, "billed")
+        self.assertEqual(marked.cs_billed_on, "Marked billed")
+        self.assertEqual(job.cs_billed_to_date, 50.0)
+        self.assertEqual(credit.cs_bill_state, "not_billed")
 
     def test_empty_contract_mentions_billing_tab(self):
         job = self._job("PB Empty", 0.0, 0.0)

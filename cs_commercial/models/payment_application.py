@@ -602,7 +602,8 @@ class CsChangeOrder(models.Model):
         string="Billing", compute="_compute_cs_bill_display")
     cs_billed_on = fields.Char(
         string="Billed on", compute="_compute_cs_bill_display",
-        help="Where this change was billed, when it has been billed.")
+        help="Where this change was billed. A sales order that is not "
+             "invoiced yet is named here and is not counted as billed.")
 
     @api.depends(
         "state", "amount_approved", "sale_order_id", "sale_line_id",
@@ -657,13 +658,50 @@ class CsChangeOrder(models.Model):
         return self.browse(outside.ids)
 
     @api.model
+    def _cs_covers(self, counted, approved, rounding):
+        """True when `counted` bills `approved` in full, same sign.
+
+        A zero count does not cover a credit: 0 >= -100 is not "billed".
+        """
+        if float_is_zero(approved, precision_rounding=rounding):
+            return False
+        if float_is_zero(counted, precision_rounding=rounding):
+            return False
+        same_sign = (counted > 0 and approved > 0) or (
+            counted < 0 and approved < 0)
+        if not same_sign:
+            return False
+        return float_compare(abs(counted), abs(approved),
+                             precision_rounding=rounding) >= 0
+
+    @api.model
+    def _cs_live_sale_order(self, co):
+        so = (co.sale_order_id or co.sale_line_id.order_id).sudo()
+        if so and so.state != "cancel":
+            return so
+        return so.browse()
+
+    @api.model
+    def _cs_non_claim_invoices(self, co, claim_move_ids):
+        co = co.sudo()
+        invoices = co.invoice_ids
+        so = self._cs_live_sale_order(co)
+        if so:
+            invoices |= so.invoice_ids
+        return invoices.sudo().filtered(
+            lambda m: m.state != "cancel" and m.id not in claim_move_ids)
+
+    @api.model
     def _cs_job_billing(self, project):
         """Display figures for one job. Nothing is written.
 
         Billed to date is the latest approved or invoiced claim's completed
-        to date, plus approved changes billed outside claims that no claim
-        has billed. A change a claim has already billed is not added again
-        from the sales order. Draft and submitted changes are left out.
+        to date, plus a change's approved amount only when that change is
+        billed somewhere other than the claim: a posted or sent invoice that
+        is not a claim invoice, or the change was marked billed, paid or
+        closed and has no sales order, invoice or claim. A draft quote is
+        not billed. A claim that already billed the change is not added
+        again. Draft and submitted changes are left out.
         """
         PA = self.env["cs.payment.application"].sudo()
         empty_rows = {}
@@ -684,7 +722,6 @@ class CsChangeOrder(models.Model):
             ("state", "in", ("approved", "billed", "paid", "closed")),
         ], order="name, id")
         outside = cos._cs_billed_outside_claims()
-        outside_ids = set(outside.ids)
         claims = PA.search([
             ("project_id", "=", project.id),
             ("state", "in", _BILLED_STATES),
@@ -696,9 +733,9 @@ class CsChangeOrder(models.Model):
         ]) if cos else self.env["cs.payment.application.line"]
         best = {}
         for line in lines:
-            cur = best.get(line.change_order_id.id)
-            if (not cur or line.application_id._cs_sort_key()
-                    >= cur.application_id._cs_sort_key()):
+            cur_line = best.get(line.change_order_id.id)
+            if (not cur_line or line.application_id._cs_sort_key()
+                    >= cur_line.application_id._cs_sort_key()):
                 best[line.change_order_id.id] = line
         claim_moves = PA.search([
             ("project_id", "=", project.id),
@@ -715,27 +752,45 @@ class CsChangeOrder(models.Model):
         for co in cos:
             line = best.get(co.id)
             claim_amt = line.completed_to_date if line else 0.0
-            on_claim = float_compare(claim_amt, 0.0, precision_rounding=rnd) > 0
+            on_claim = not float_is_zero(claim_amt, precision_rounding=rnd)
+            invoices = self._cs_non_claim_invoices(co, claim_move_ids)
+            posted = invoices.filtered(
+                lambda m: m.state == "posted" or m.is_move_sent)
+            so = self._cs_live_sale_order(co)
+            has_document = bool(so or invoices or line)
+            approved = co.amount_approved or 0.0
             if on_claim:
-                # The latest claim's completed-to-date is cumulative, so this
-                # amount is already in `header`. Do not add the sales order.
+                # Already inside the claim's completed-to-date. Do not add
+                # the sales order or its invoice on top.
                 counted = claim_amt
                 add = 0.0
-                where = self._cs_claim_where(line)
-            elif co.id in outside_ids:
-                counted = co.amount_approved or 0.0
+                if self._cs_covers(claim_amt, approved, rnd):
+                    where = self._cs_claim_where(line)
+                else:
+                    where = "%s of %s on Claim %s" % (
+                        cur.format(claim_amt), cur.format(approved),
+                        line.application_id.name)
+            elif posted:
+                counted = approved
                 add = counted
                 where = self._cs_outside_where(co, claim_move_ids)
+            elif co.state in ("billed", "paid", "closed") and not has_document:
+                counted = approved
+                add = counted
+                where = "Marked billed"
+            elif so and so.name and so.name != "/":
+                counted = 0.0
+                add = 0.0
+                where = "Sales order %s · not invoiced" % so.name
             else:
                 counted = 0.0
                 add = 0.0
                 where = False
             extra += add
-            fully = (co.amount_approved and float_compare(
-                counted, co.amount_approved, precision_rounding=rnd) >= 0)
             rows[co.id] = {
-                "state": "billed" if fully else "not_billed",
-                "where": where if (fully or on_claim or add) and where else False,
+                "state": "billed" if self._cs_covers(counted, approved, rnd)
+                else "not_billed",
+                "where": where or False,
             }
         revised = cur.round((project.cs_contract_amount or 0.0)
                             + sum(cos.mapped("amount_approved")))
@@ -756,7 +811,7 @@ class CsChangeOrder(models.Model):
 
     @api.model
     def _cs_claim_where(self, line):
-        """Plain label for a change billed on a progress claim."""
+        """Plain label for a change billed in full on a progress claim."""
         pa = line.application_id.sudo()
         bits = ["Claim %s" % pa.name]
         inv = pa.invoice_id.sudo()
