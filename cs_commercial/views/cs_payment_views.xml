@@ -12,9 +12,10 @@
                     <button name="action_create_invoice" string="Create Invoice" type="object" class="btn-primary" invisible="state != 'approved'" groups="cs_core.group_cs_accounting,cs_core.group_cs_admin"/>
                     <button name="action_release_holdback" string="Release Holdback" type="object" invisible="state not in ('approved','invoiced') or holdback_released" groups="cs_core.group_cs_accounting,cs_core.group_cs_admin"/>
                     <button name="action_load_schedule" string="Load Schedule from Budget" type="object" invisible="state != 'draft'"/>
-                    <button name="action_cancel" string="Cancel" type="object" invisible="state in ('invoiced','cancelled')"/>
+                    <button name="action_cancel" string="Cancel" type="object" invisible="state not in ('draft', 'submitted')"/>
+                    <button name="action_cancel" string="Cancel" type="object" invisible="state != 'approved'" groups="cs_core.group_cs_accounting,cs_core.group_cs_admin"/>
                     <button name="action_reset" string="Withdraw" type="object" invisible="state != 'submitted'" groups="cs_core.group_cs_pm"/>
-                    <button name="action_reset" string="Reset to Draft" type="object" invisible="state in ('draft', 'submitted')" groups="cs_core.group_cs_pm"/>
+                    <button name="action_reset" string="Reset to Draft" type="object" invisible="state != 'cancelled'" groups="cs_core.group_cs_pm"/>
                     <field name="state" widget="statusbar" statusbar_visible="draft,submitted,approved,invoiced"/>
                 </header>
                 <sheet>
@@ -31,9 +32,9 @@
                         <group>
                             <field name="project_id" readonly="state != 'draft'"/>
                             <field name="partner_id"/>
-                            <field name="date_application"/>
+                            <field name="date_application" readonly="state in ('approved', 'invoiced')"/>
                             <field name="period_start"/>
-                            <field name="period_end"/>
+                            <field name="period_end" readonly="state in ('approved', 'invoiced')"/>
                         </group>
                         <group>
                             <field name="currency_id" invisible="1"/>

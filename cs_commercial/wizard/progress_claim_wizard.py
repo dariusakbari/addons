@@ -1,5 +1,5 @@
 from odoo import api, fields, models
-from odoo.exceptions import UserError
+from odoo.exceptions import UserError, ValidationError
 from odoo.tools import float_compare, float_is_zero, float_round
 
 # How the Bill progress screen builds a claim (see the notes file):
@@ -133,12 +133,25 @@ class CsProgressClaimWizard(models.TransientModel):
 
     @api.model
     def _cs_previous(self, project):
-        PA = self.env["cs.payment.application"].sudo()
-        claims = PA.search([("project_id", "=", project.id),
-                            ("state", "in", ("approved", "invoiced"))])
-        if not claims:
-            return PA.browse()
-        return max(claims, key=lambda p: p._cs_sort_key())
+        """Same claim the Billing tab calls the last one, and the claim a
+        new application uses as previous once its Period to sorts after it."""
+        return self.env["cs.payment.application"]._cs_latest_billed(project)
+
+    def _cs_period_problem(self):
+        """A Period to that sorts before the latest billed claim.
+
+        The application date on the claim this screen creates is today.
+        Same Period to is allowed when today sorts after that claim.
+        """
+        self.ensure_one()
+        claims = self.env["cs.payment.application"]
+        last = self.previous_claim_id
+        if not last or not self.period_end:
+            return ""
+        application = fields.Date.context_today(self)
+        if claims._cs_sorts_after(self.period_end, application, last):
+            return ""
+        return claims._cs_period_order_message(self.period_end, last)
 
     @api.depends("project_id")
     def _compute_context_figures(self):
@@ -245,7 +258,7 @@ class CsProgressClaimWizard(models.TransientModel):
             cap = line._cs_cap_percent()
             line.percent_done = min(max(self.percent_input, floor), cap)
 
-    @api.depends("input_mode", "percent_input", "amount_input",
+    @api.depends("input_mode", "percent_input", "amount_input", "period_end",
                  "line_ids.to_date", "line_ids.this_period", "project_id")
     def _compute_preview(self):
         for wiz in self:
@@ -295,6 +308,9 @@ class CsProgressClaimWizard(models.TransientModel):
         rnd = cur.rounding
         if self.pending_claim_label:
             return self.pending_claim_label
+        period_problem = self._cs_period_problem()
+        if period_problem:
+            return period_problem
         if not self.claimable_contract:
             return "This job has no contract value yet (Billing tab)."
         if float_compare(self.base_to_date, self.original_contract,
@@ -384,6 +400,8 @@ class CsProgressClaimWizard(models.TransientModel):
         self._cs_refresh_lines()
         problem = self._cs_problem()
         if problem:
+            if problem == self._cs_period_problem():
+                raise ValidationError(problem)
             raise UserError(problem)
         project = self.project_id
         lines = [(0, 0, {

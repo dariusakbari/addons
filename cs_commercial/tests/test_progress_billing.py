@@ -1,5 +1,5 @@
 from odoo import fields
-from odoo.exceptions import AccessError, UserError
+from odoo.exceptions import AccessError, UserError, ValidationError
 from odoo.tests import Form, TransactionCase, tagged
 
 
@@ -53,7 +53,8 @@ class TestProgressBilling(TransactionCase):
             "project_id": job.id, "title": title, "state": "approved",
             "amount_approved": amount})
 
-    def _wizard(self, job, percent=None, amount=None, co_percent=None):
+    def _wizard(self, job, percent=None, amount=None, co_percent=None,
+                period_end=None):
         wiz_form = Form(self.env["cs.progress.claim.wizard"].with_user(
             self.pm).with_context(default_project_id=job.id))
         if amount is not None:
@@ -61,12 +62,27 @@ class TestProgressBilling(TransactionCase):
             wiz_form.amount_input = amount
         else:
             wiz_form.percent_input = percent
+        if period_end:
+            wiz_form.period_end = period_end
         if co_percent:
             for i in range(len(wiz_form.line_ids)):
                 with wiz_form.line_ids.edit(i) as line:
                     if line.co_number in co_percent:
                         line.percent_done = co_percent[line.co_number]
         return wiz_form.save()
+
+    def _send(self, job, percent, period_end, invoice=True):
+        wiz = self._wizard(job, percent=percent, period_end=period_end)
+        pa = self.env["cs.payment.application"].browse(
+            wiz.action_send()["res_id"])
+        if invoice:
+            pa.with_user(self.acct).action_approve_and_invoice()
+        return pa
+
+    def _seq_next(self, job):
+        seq = self.env["ir.sequence"].sudo().search([
+            ("code", "=", "cs.payment.application.p%s" % job.id)], limit=1)
+        return seq.number_next if seq else None
 
     def _mail_count(self):
         return (self.env["mail.mail"].sudo().search_count([]),
@@ -346,7 +362,7 @@ class TestProgressBilling(TransactionCase):
         self.assertTrue(pa._cs_is_final())
         self.assertFalse(pa._cs_auto_release_holdback())
 
-        wiz = self._wizard(job, percent=100)
+        wiz = self._wizard(job, percent=100, period_end="2026-11-30")
         self.assertFalse(wiz.line_ids,
                          "sales-order changes are not claim lines")
         self.assertAlmostEqual(wiz.billed_to_date, 59840.24, places=2)
@@ -700,7 +716,7 @@ class TestProgressBilling(TransactionCase):
         self.assertAlmostEqual(job.cs_billed_to_date, 5000.0, places=2)
         moves = self._move_ids()
         claims = self._claim_ids()
-        wiz = self._wizard(job, percent=100)
+        wiz = self._wizard(job, percent=100, period_end="2026-12-01")
         self.assertEqual(self._move_ids(), moves)
         self.assertEqual(self._claim_ids(), claims)
         co_line = wiz.line_ids.filtered(lambda l: l.change_order_id == co)
@@ -874,7 +890,7 @@ class TestProgressBilling(TransactionCase):
         inv = so._create_invoices()
         inv.invoice_line_ids.write({"price_unit": 1000.0})
         inv.action_post()
-        wiz = self._wizard(job, percent=70)
+        wiz = self._wizard(job, percent=70, period_end="2026-11-01")
         co_line = wiz.line_ids.filtered(lambda l: l.change_order_id == co)
         self.assertEqual(co_line.billable_to_date, 4000.0)
         co_line.percent_done = 100.0
@@ -889,7 +905,7 @@ class TestProgressBilling(TransactionCase):
         self.assertAlmostEqual(job.cs_billed_to_date, 12000.0, places=2)
         self.assertAlmostEqual(job.cs_contract_value, 15000.0, places=2)
 
-        wiz3 = self._wizard(job, percent=100)
+        wiz3 = self._wizard(job, percent=100, period_end="2026-12-01")
         self.assertTrue(wiz3.is_final)
         pa3 = self.env["cs.payment.application"].browse(
             wiz3.action_send()["res_id"])
@@ -996,3 +1012,364 @@ class TestProgressBilling(TransactionCase):
         wiz = self._wizard(job, percent=100)
         self.assertIn("Billing tab", wiz.warning or "")
         self.assertNotIn("Money", wiz.warning or "")
+
+    def _pa_dated(self, job, completed, period, application):
+        pa = self.env["cs.payment.application"].with_user(self.pm).create({
+            "project_id": job.id,
+            "completed_to_date": completed,
+            "period_end": fields.Date.to_date(period),
+            "date_application": fields.Date.to_date(application),
+        })
+        pa.action_submit()
+        pa.with_user(self.acct).action_approve()
+        pa.with_user(self.acct).action_create_invoice()
+        return pa
+
+    def test_backdated_period_to_is_refused(self):
+        """Period to before the last invoiced claim is refused. The screen,
+        the claim and the invoice never split, and 60% to 80% cannot be
+        billed twice."""
+        job = self._job("PB Backdated", 100000.0, 10.0)
+        pa1 = self._send(job, 30, "2026-11-01")
+        pa2 = self._send(job, 60, "2026-11-20")
+        self.assertEqual(
+            (pa2.previous_completed, pa2.this_period, pa2.current_due),
+            (30000, 30000, 27000))
+        self.assertEqual(pa2.invoice_id.amount_untaxed, 27000)
+        frozen = (
+            (pa1.this_period, pa1.current_due, pa1.invoice_id.amount_untaxed),
+            (pa2.previous_completed, pa2.this_period, pa2.current_due,
+             pa2.invoice_id.amount_untaxed))
+        claims = self._claim_ids()
+        seq = self._seq_next(job)
+
+        wiz = self._wizard(job, percent=80, period_end="2026-11-10")
+        self.assertTrue(wiz.warning)
+        self.assertIn(pa2.name, wiz.warning)
+        self.assertIn("Nov 20, 2026", wiz.warning)
+        self.assertEqual(wiz.previous_claim_id, pa2)
+        self.assertEqual(wiz.this_period, 20000)
+        self.assertEqual(wiz.amount_due, 18000)
+        with self.assertRaises(ValidationError):
+            wiz.action_send()
+        wiz.unlink()
+        self.assertEqual(self._claim_ids(), claims)
+        self.assertEqual(self._seq_next(job), seq)
+        self.assertEqual(job.cs_billed_to_date, 60000)
+        self.assertAlmostEqual(job.cs_billed_percent, 60.0)
+
+        with self.assertRaises(ValidationError):
+            self.env["cs.payment.application"].with_user(self.pm).create({
+                "project_id": job.id,
+                "completed_to_date": 80000.0,
+                "period_end": fields.Date.to_date("2026-11-10"),
+            })
+        self.assertEqual(self._claim_ids(), claims)
+        self.assertEqual(self._seq_next(job), seq)
+        self.assertEqual(
+            (pa1.this_period, pa1.current_due, pa1.invoice_id.amount_untaxed),
+            frozen[0])
+        self.assertEqual(
+            (pa2.previous_completed, pa2.this_period, pa2.current_due,
+             pa2.invoice_id.amount_untaxed), frozen[1])
+
+        pa3 = self._send(job, 80, "2026-11-20")
+        self.assertEqual(pa3.previous_completed, 60000)
+        self.assertEqual(pa3.this_period, 20000)
+        self.assertEqual(pa3.this_period_holdback, 2000)
+        self.assertEqual(pa3.current_due, 18000)
+        self.assertEqual(pa3.invoice_id.amount_untaxed, 18000)
+        self.assertEqual(pa3.invoice_id.state, "draft")
+        self.assertFalse(pa3.holdback_invoice_id)
+        self.assertEqual(job.cs_billed_to_date, 80000)
+        self.assertEqual(
+            self.env["cs.change.order"]._cs_job_billing(job)["last"], pa3)
+        again = self._wizard(job, percent=80, period_end="2026-11-25")
+        self.assertEqual(again.previous_claim_id, pa3)
+        self.assertIn("Nothing new", again.warning or "")
+        self.assertEqual(
+            (pa1.this_period, pa1.current_due, pa1.invoice_id.amount_untaxed),
+            frozen[0])
+        self.assertEqual(
+            (pa2.previous_completed, pa2.this_period, pa2.current_due,
+             pa2.invoice_id.amount_untaxed), frozen[1])
+
+        draft = self.env["cs.payment.application"].with_user(self.pm).create({
+            "project_id": job.id,
+            "completed_to_date": 90000.0,
+            "period_end": fields.Date.to_date("2026-11-25"),
+        })
+        with self.assertRaises(ValidationError):
+            draft.write({"period_end": fields.Date.to_date("2026-11-10")})
+        self.assertEqual(draft.period_end, fields.Date.to_date("2026-11-25"))
+
+    def test_future_period_to_defaults_today_is_refused(self):
+        """An earlier claim dated in the future, and Period to left at
+        today, is the same refusal. On or after that claim still bills
+        from it."""
+        job = self._job("PB Future", 100000.0, 10.0)
+        pa = self._send(job, 30, "2026-12-15")
+        claims = self._claim_ids()
+        seq = self._seq_next(job)
+        wiz = self._wizard(job, percent=60)
+        self.assertEqual(wiz.period_end, fields.Date.context_today(self))
+        self.assertLess(wiz.period_end, pa.period_end)
+        self.assertIn(pa.name, wiz.warning or "")
+        self.assertIn("Dec 15, 2026", wiz.warning or "")
+        self.assertEqual(wiz.previous_claim_id, pa)
+        with self.assertRaises(ValidationError):
+            wiz.action_send()
+        wiz.unlink()
+        self.assertEqual(self._claim_ids(), claims)
+        self.assertEqual(self._seq_next(job), seq)
+        self.assertEqual(job.cs_billed_to_date, 30000)
+
+        nxt = self._send(job, 60, "2026-12-15")
+        self.assertEqual(nxt.previous_completed, 30000)
+        self.assertEqual(nxt.this_period, 30000)
+        self.assertEqual(nxt.current_due, 27000)
+        self.assertEqual(nxt.invoice_id.amount_untaxed, 27000)
+        self.assertEqual(
+            self.env["cs.change.order"]._cs_job_billing(job)["last"], nxt)
+        self.assertEqual(job.cs_billed_to_date, 60000)
+
+    def test_same_period_end_bills_from_the_later_application(self):
+        """Two invoiced claims can share a Period to. The later application
+        date is the previous claim. A Period to before that day is refused."""
+        job = self._job("PB Same Day", 100000.0, 10.0)
+        pa1 = self._pa_dated(job, 30000, "2026-09-30", "2026-09-30")
+        pa2 = self._pa_dated(job, 60000, "2026-11-11", "2026-11-11")
+        pa3 = self._pa_dated(job, 80000, "2026-11-11", "2026-11-12")
+        self.assertEqual(pa2.previous_completed, 30000)
+        self.assertEqual(pa3.previous_completed, 60000)
+        self.assertEqual(pa3.this_period, 20000)
+        self.assertEqual(pa3.invoice_id.amount_untaxed, 18000)
+        self.assertEqual(
+            self.env["cs.change.order"]._cs_job_billing(job)["last"], pa3)
+        self.assertEqual(job.cs_billed_to_date, 80000)
+
+        early = self._wizard(job, percent=90, period_end="2026-11-10")
+        self.assertIn(pa3.name, early.warning or "")
+        self.assertIn("Nov 11, 2026", early.warning or "")
+        claims = self._claim_ids()
+        with self.assertRaises(ValidationError):
+            early.action_send()
+        early.unlink()
+        with self.assertRaises(ValidationError):
+            self.env["cs.payment.application"].with_user(self.pm).create({
+                "project_id": job.id,
+                "completed_to_date": 90000.0,
+                "period_end": fields.Date.to_date("2026-11-11"),
+                "date_application": fields.Date.to_date("2026-11-11"),
+            })
+        self.assertEqual(self._claim_ids(), claims)
+        self.assertEqual(job.cs_billed_to_date, 80000)
+
+        wiz = self._wizard(job, percent=90, period_end="2026-11-11")
+        self.assertFalse(wiz.warning)
+        self.assertEqual(wiz.previous_claim_id, pa3)
+        self.assertIn(pa3.name, wiz.last_claim_label)
+        self.assertEqual(wiz.this_period, 10000)
+        self.assertEqual(wiz.amount_due, 9000)
+        pa4 = self.env["cs.payment.application"].browse(
+            wiz.action_send()["res_id"])
+        self.assertEqual(pa4.previous_completed, 80000)
+        self.assertEqual(pa4.this_period, 10000)
+        self.assertEqual(pa4.current_due, 9000)
+        pa4.with_user(self.acct).action_approve_and_invoice()
+        self.assertEqual(pa4.invoice_id.amount_untaxed, 9000)
+        self.assertEqual(pa4.invoice_id.state, "draft")
+        self.assertEqual(job.cs_billed_to_date, 90000)
+        self.assertEqual(
+            self.env["cs.change.order"]._cs_job_billing(job)["last"], pa4)
+        self.assertEqual(pa1.this_period, 30000)
+        self.assertEqual(pa1.invoice_id.amount_untaxed, 27000)
+        self.assertEqual(pa2.previous_completed, 30000)
+        self.assertEqual(pa2.invoice_id.amount_untaxed, 27000)
+        self.assertEqual(pa3.previous_completed, 60000)
+        self.assertEqual(pa3.this_period, 20000)
+        self.assertEqual(pa3.invoice_id.amount_untaxed, 18000)
+
+    def test_in_order_claims_holdback_and_cancel(self):
+        """30 / 60 / 85 / 100 in order. Holdback stays a draft, and only at
+        100%. Cancelling the screen saves nothing and takes no number. A
+        change billed on a sales order is not offered. No email."""
+        job = self._job("PB In Order", 100000.0, 10.0)
+        mails = self._mail_count()
+        claims = self._claim_ids()
+        seq = self._seq_next(job)
+        opened = self._wizard(job, percent=30, period_end="2026-11-01")
+        self.assertFalse(opened.warning)
+        opened.unlink()
+        self.assertEqual(self._claim_ids(), claims)
+        self.assertEqual(self._seq_next(job), seq)
+
+        steps = (
+            (30, "2026-11-01", 0, 30000, 3000, 27000, False),
+            (60, "2026-11-20", 30000, 30000, 3000, 27000, False),
+            (85, "2026-12-01", 60000, 25000, 2500, 22500, False),
+            (100, "2026-12-15", 85000, 15000, 1500, 13500, True),
+        )
+        last = self.env["cs.payment.application"]
+        for percent, period, prev, this, hold, due, final in steps:
+            wiz = self._wizard(job, percent=percent, period_end=period)
+            self.assertFalse(wiz.warning, wiz.warning)
+            self.assertEqual(wiz.this_period, this)
+            self.assertEqual(wiz.holdback_this_period, hold)
+            self.assertEqual(wiz.amount_due, due)
+            self.assertEqual(bool(wiz.is_final), final)
+            if last:
+                self.assertEqual(wiz.previous_claim_id, last)
+            pa = self.env["cs.payment.application"].browse(
+                wiz.action_send()["res_id"])
+            if percent == 30:
+                with self.assertRaises(AccessError):
+                    pa.with_user(self.pm).action_approve()
+                with self.assertRaises(AccessError):
+                    pa.with_user(self.pm).action_create_invoice()
+                with self.assertRaises(AccessError):
+                    pa.with_user(self.pm).action_approve_and_invoice()
+            pa.with_user(self.acct).action_approve_and_invoice()
+            self.assertEqual(pa.state, "invoiced")
+            self.assertEqual(pa.previous_completed, prev)
+            self.assertEqual(pa.this_period, this)
+            self.assertEqual(pa.this_period_holdback, hold)
+            self.assertEqual(pa.current_due, due)
+            self.assertEqual(pa.invoice_id.state, "draft")
+            self.assertEqual(pa.invoice_id.amount_untaxed, due)
+            self.assertFalse(pa.invoice_id.is_move_sent)
+            if final:
+                holdback = pa.holdback_invoice_id
+                self.assertTrue(holdback)
+                self.assertEqual(holdback.amount_untaxed, 10000)
+                self.assertEqual(holdback.state, "draft")
+                self.assertFalse(holdback.is_move_sent)
+                self.assertNotEqual(holdback, pa.invoice_id)
+            else:
+                self.assertFalse(pa.holdback_invoice_id)
+            last = pa
+        self.assertEqual(job.cs_billed_to_date, 100000)
+        self.assertEqual(
+            self.env["cs.change.order"]._cs_job_billing(job)["last"], last)
+        with self.assertRaises(AccessError):
+            last.with_user(self.pm).action_release_holdback()
+        self.assertEqual(self._mail_count(), mails)
+
+        co_job = self._job("PB Billed CO Offer", 50000.0, 0.0)
+        co = self._co(co_job, 5000.0, "Already billed")
+        co.action_bill_via_sale()
+        before = self._claim_ids()
+        co_seq = self._seq_next(co_job)
+        offer = self._wizard(co_job, percent=10, period_end="2026-11-01")
+        self.assertNotIn(co, offer.line_ids.change_order_id)
+        offer.unlink()
+        self.assertEqual(self._claim_ids(), before)
+        self.assertEqual(self._seq_next(co_job), co_seq)
+        self.assertEqual(self._mail_count(), mails)
+
+    def test_pm_cannot_rewrite_approved_or_invoiced_claim(self):
+        """A project manager cannot change an approved or invoiced claim.
+        Create Invoice keeps the figures Accounting approved. Rollback is
+        still cancel, clear the invoice link, then an administrator unlink."""
+        job = self._job("PB Locked", 100000.0, 10.0)
+        pa = self._send(job, 20, "2026-11-01")
+        self.assertEqual(pa.completed_to_date, 20000)
+        self.assertEqual(pa.invoice_id.amount_untaxed, 18000)
+        invoice = pa.invoice_id
+        line = pa.line_ids[:1]
+        line_amount = line.this_period_amount
+
+        def unchanged():
+            self.assertEqual(pa.state, "invoiced")
+            self.assertEqual(pa.completed_to_date, 20000)
+            self.assertEqual(pa.this_period, 20000)
+            self.assertEqual(pa.current_due, 18000)
+            self.assertEqual(pa.invoice_id, invoice)
+            self.assertEqual(line.this_period_amount, line_amount)
+
+        pm = pa.with_user(self.pm)
+        for vals in (
+                {"completed_to_date": 1.0},
+                {"invoice_id": False},
+                {"state": "cancelled"},
+                {"state": "draft"},
+                {"period_end": fields.Date.to_date("2026-10-01")},
+                {"date_application": fields.Date.to_date("2026-10-01")},
+                {"holdback_invoice_id": False},
+                {"holdback_released": False}):
+            with self.assertRaises(AccessError):
+                pm.write(dict(vals))
+            unchanged()
+        with self.assertRaises(AccessError):
+            line.with_user(self.pm).write({"this_period_amount": 1.0})
+        with self.assertRaises(AccessError):
+            line.with_user(self.pm).unlink()
+        with self.assertRaises(AccessError):
+            self.env["cs.payment.application.line"].with_user(self.pm).create({
+                "application_id": pa.id,
+                "description": "Extra line",
+                "this_period_amount": 1.0,
+            })
+        unchanged()
+        with self.assertRaises(AccessError):
+            pm.action_reset()
+        with self.assertRaises(AccessError):
+            pm.action_cancel()
+        unchanged()
+        with self.assertRaises(ValidationError):
+            pa.with_user(self.acct).write({
+                "period_end": fields.Date.to_date("2026-10-01")})
+        unchanged()
+
+        job2 = self._job("PB Approved", 100000.0, 10.0)
+        approved = self.env["cs.payment.application"].browse(
+            self._wizard(job2, percent=20, period_end="2026-11-02").action_send()[
+                "res_id"])
+        approved.with_user(self.acct).action_approve()
+        self.assertEqual(approved.state, "approved")
+        self.assertEqual(approved.completed_to_date, 20000)
+        with self.assertRaises(AccessError):
+            approved.with_user(self.pm).write({"completed_to_date": 90000.0})
+        with self.assertRaises(AccessError):
+            approved.with_user(self.pm).action_reset()
+        self.assertEqual(approved.state, "approved")
+        self.assertEqual(approved.completed_to_date, 20000)
+        approved.with_user(self.acct).action_create_invoice()
+        self.assertEqual(approved.state, "invoiced")
+        self.assertEqual(approved.completed_to_date, 20000)
+        self.assertEqual(approved.invoice_id.amount_untaxed, 18000)
+        self.assertEqual(approved.invoice_id.state, "draft")
+        self.assertFalse(approved.holdback_invoice_id)
+        self.assertFalse(approved.invoice_id.is_move_sent)
+
+        submitted = self.env["cs.payment.application"].browse(
+            self._wizard(self._job("PB Withdraw", 100000.0, 10.0),
+                         percent=10, period_end="2026-11-03").action_send()[
+                             "res_id"])
+        submitted.with_user(self.pm).action_reset()
+        self.assertEqual(submitted.state, "draft")
+
+        admin = self.env["res.users"].with_context(
+            no_reset_password=True).create({
+                "name": "pb_admin",
+                "login": "pb_admin_lock",
+                "email": "pb_admin_lock@example.com",
+                "group_ids": [(6, 0, [
+                    self.env.ref("base.group_user").id,
+                    self.env.ref("cs_core.group_cs_admin").id,
+                ])],
+            })
+        with self.assertRaises(AccessError):
+            pa.with_user(self.pm).unlink()
+        with self.assertRaises(AccessError):
+            pa.with_user(self.acct).unlink()
+        with self.assertRaises(ValidationError):
+            pa.with_user(admin).unlink()
+        self.assertTrue(pa.exists())
+        self.assertEqual(invoice.amount_untaxed, 18000)
+        pa.with_user(self.acct).write({
+            "invoice_id": False, "state": "cancelled"})
+        self.assertEqual(pa.state, "cancelled")
+        self.assertFalse(pa.invoice_id)
+        pa.with_user(admin).unlink()
+        self.assertFalse(pa.exists())

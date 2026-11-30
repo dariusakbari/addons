@@ -12,7 +12,11 @@ _PROGRESS_FIELDS = (
     "this_period_holdback", "earned_less_holdback", "previous_payments",
     "current_due")
 # A claim counts as "billed" (and is the base for the next one) once it is
-# approved or invoiced.
+# approved or invoiced. The next claim has to sort after every billed claim
+# on the job (period end, then application date, then id). Bill progress,
+# the saved claim, its invoice and the Billing tab all use that same
+# previous claim. The same period end is allowed when the application date
+# or the id is later, as on the claims that share 2026-11-11.
 _BILLED_STATES = ("approved", "invoiced")
 # States whose figures may still be recomputed when an earlier claim changes.
 # Invoiced claims keep the figures their invoice was raised from.
@@ -168,21 +172,135 @@ class CsPaymentApplication(models.Model):
         return (self.period_end or date.min, self.date_application or date.min,
                 rid if isinstance(rid, int) else float("inf"))
 
+    @api.model
+    def _cs_billed_claims(self, project, exclude=None):
+        if not project or not isinstance(project.id, int):
+            return self.browse()
+        domain = [("project_id", "=", project.id),
+                  ("state", "in", list(_BILLED_STATES))]
+        if exclude:
+            ids = [claim_id for claim_id in exclude.ids
+                   if isinstance(claim_id, int)]
+            if ids:
+                domain.append(("id", "not in", ids))
+        return self.sudo().search(domain)
+
+    @api.model
+    def _cs_latest_billed(self, project, exclude=None):
+        """Approved or invoiced claim that sorts last on the job.
+
+        This is the previous claim of anything that bills after it, and the
+        claim the Billing tab shows as the last one.
+        """
+        claims = self._cs_billed_claims(project, exclude=exclude)
+        if not claims:
+            return self.browse()
+        return max(claims, key=lambda claim: claim._cs_sort_key())
+
+    @api.model
+    def _cs_sorts_after(self, period_end, date_application, last, record_id=None):
+        """True when these dates sort after `last`.
+
+        A claim that has no id yet sorts after a billed claim with the same
+        period end and application date: the id it is about to receive is
+        higher.
+        """
+        if not last:
+            return True
+        own = record_id if isinstance(record_id, int) else float("inf")
+        return ((period_end or date.min, date_application or date.min, own)
+                > last._cs_sort_key())
+
+    @api.model
+    def _cs_period_order_message(self, period_end, last):
+        def fmt(value):
+            return value.strftime("%b %d, %Y") if value else ""
+
+        if period_end and last.period_end and period_end < last.period_end:
+            return (
+                "Period to is %s, which is before the last claim %s "
+                "(Period to %s). Use %s or a later date so this claim "
+                "bills on from %s."
+                % (fmt(period_end), last.name, fmt(last.period_end),
+                   fmt(last.period_end), last.name))
+        return (
+            "The last claim %s is already Period to %s (applied %s). "
+            "This claim would be ordered before %s, so it would not bill "
+            "on from it. Use a Period to after %s."
+            % (last.name, fmt(last.period_end), fmt(last.date_application),
+               last.name, fmt(last.period_end)))
+
+    @api.model
+    def _cs_assert_sorts_after_last(self, project, period_end, date_application,
+                                    record_id=None):
+        exclude = (self.browse(record_id) if isinstance(record_id, int)
+                   else self.browse())
+        last = self._cs_latest_billed(project, exclude=exclude)
+        if self._cs_sorts_after(period_end, date_application, last, record_id):
+            return
+        raise ValidationError(
+            self._cs_period_order_message(period_end, last))
+
+    def _cs_assert_existing_after_last(self):
+        for rec in self:
+            if (rec.state in _BILLED_STATES or rec.state == "cancelled"
+                    or not rec.project_id or not rec.period_end):
+                continue
+            self._cs_assert_sorts_after_last(
+                rec.project_id, rec.period_end, rec.date_application, rec.id)
+
     def _cs_previous_claim(self):
-        """The latest approved/invoiced claim on the same job that comes
-        before this one. Empty recordset when this is the first."""
+        """Latest approved or invoiced claim on this job that sorts before
+        this one. Empty when this is the first. A new claim is refused
+        unless it sorts after every billed claim, so this is the same claim
+        Bill progress and the Billing tab use."""
         self.ensure_one()
-        own = self._origin.id if self._origin else self.id
-        siblings = self.sudo().search([
-            ("project_id", "=", self.project_id.id),
-            ("state", "in", _BILLED_STATES),
-            ("id", "!=", own if isinstance(own, int) else 0),
-        ]) if self.project_id else self.sudo().browse()
+        if not self.project_id:
+            return self.browse()
         key = self._cs_sort_key()
-        earlier = siblings.filtered(lambda p: p._cs_sort_key() < key)
+        earlier = self._cs_billed_claims(
+            self.project_id, exclude=self).filtered(
+                lambda claim: claim._cs_sort_key() < key)
         if not earlier:
-            return self.sudo().browse()
-        return max(earlier, key=lambda p: p._cs_sort_key())
+            return self.browse()
+        return max(earlier, key=lambda claim: claim._cs_sort_key())
+
+    def _cs_check_locked(self):
+        """Approved and invoiced claims belong to Accounting. Anyone else
+        is refused, including a project manager clearing the invoice link
+        or moving the claim backwards. Withdrawing a claim that is still
+        submitted stays allowed."""
+        if self.env.su:
+            return
+        if not any(rec.state in _BILLED_STATES for rec in self):
+            return
+        user = self.env.user
+        if any(user.has_group(group) for group in _ACCOUNTING_GROUPS):
+            return
+        raise AccessError(
+            "Only Construction Accounting or a Construction Administrator "
+            "can change an approved or invoiced progress claim.")
+
+    def _cs_reject_locked_date_changes(self, vals):
+        """Period to and the application date are the sort key. Changing
+        either one on an approved or invoiced claim recomputes its previous
+        figures. They stay as they were when the claim was approved."""
+        if self.env.su:
+            return
+        watched = [name for name in ("period_end", "date_application")
+                   if name in vals]
+        if not watched:
+            return
+        for rec in self:
+            if rec.state not in _BILLED_STATES:
+                continue
+            for name in watched:
+                new = fields.Date.to_date(vals[name]) if vals[name] else False
+                if new != rec[name]:
+                    raise ValidationError(
+                        "Period to and the application date on %s cannot be "
+                        "changed after the claim is approved or invoiced."
+                        % rec.name)
 
     def _cs_recompute_siblings(self, project_ids=None):
         """Mark the progress figures of the other open claims on the same
@@ -241,6 +359,14 @@ class CsPaymentApplication(models.Model):
             project = None
             if vals.get("project_id"):
                 project = self.env["project.project"].browse(vals["project_id"])
+                # Before the number is taken, so a refused Period to leaves
+                # the sequence where it was.
+                if vals.get("state") != "cancelled" and vals.get("period_end"):
+                    application = vals.get("date_application")
+                    self._cs_assert_sorts_after_last(
+                        project, fields.Date.to_date(vals["period_end"]),
+                        fields.Date.to_date(application) if application
+                        else fields.Date.context_today(self))
                 if vals.get("name", "New") == "New":
                     vals["name"] = self._cs_next_number(
                         project, "cs.payment.application", "PA")
@@ -264,8 +390,35 @@ class CsPaymentApplication(models.Model):
                                       "holdback_released")):
             self._cs_check_accounting("approve or invoice")
 
+    def _cs_assert_write_stays_after_last(self, vals):
+        """Check the dates this write would store, before anything is saved."""
+        if not ({"period_end", "date_application", "project_id"} & set(vals)):
+            return
+        Project = self.env["project.project"]
+        for rec in self:
+            if rec.state in _BILLED_STATES or rec.state == "cancelled":
+                continue
+            project = rec.project_id
+            if vals.get("project_id"):
+                project = Project.browse(vals["project_id"])
+            period = rec.period_end
+            if "period_end" in vals:
+                period = (fields.Date.to_date(vals["period_end"])
+                          if vals["period_end"] else False)
+            application = rec.date_application
+            if "date_application" in vals:
+                application = (fields.Date.to_date(vals["date_application"])
+                               if vals["date_application"] else False)
+            if not project or not period:
+                continue
+            self._cs_assert_sorts_after_last(
+                project, period, application, rec.id)
+
     def write(self, vals):
+        self._cs_check_locked()
+        self._cs_reject_locked_date_changes(vals)
         self._cs_check_protected_vals(vals)
+        self._cs_assert_write_stays_after_last(vals)
         old_projects = set(self.mapped("project_id").ids)
         res = super().write(vals)
         if {"state", "completed_to_date", "period_end", "date_application",
@@ -282,6 +435,7 @@ class CsPaymentApplication(models.Model):
         self.write({"state": new_state})
 
     def action_submit(self):
+        self._cs_assert_existing_after_last()
         for rec in self:
             if not rec.period_end:
                 raise ValidationError(
@@ -294,6 +448,7 @@ class CsPaymentApplication(models.Model):
 
     def action_approve(self):
         self._cs_check_accounting("approve")
+        self._cs_assert_existing_after_last()
         self._set_state(("submitted",), "approved")
         self._cs_clear_approval_activity()
 
@@ -341,13 +496,20 @@ class CsPaymentApplication(models.Model):
         return acts
 
     def action_reset(self):
-        if not self.env.user.has_group("cs_core.group_cs_pm"):
+        # Submitted and cancelled can go back to draft for the project
+        # manager. Approved and invoiced cannot: that would let a PM redo
+        # figures Accounting already accepted.
+        if any(rec.state in _BILLED_STATES for rec in self):
+            self._cs_check_locked()
+        elif not self.env.user.has_group("cs_core.group_cs_pm"):
             raise ValidationError(
                 "Only project managers can reset a payment application.")
         self._set_state(("submitted", "approved", "cancelled"), "draft")
         self._cs_clear_approval_activity()
 
     def action_cancel(self):
+        if any(rec.state in _BILLED_STATES for rec in self):
+            self._cs_check_locked()
         for rec in self:
             if rec.invoice_id:
                 raise ValidationError(
@@ -766,11 +928,7 @@ class CsChangeOrder(models.Model):
             ("state", "in", ("approved", "billed", "paid", "closed")),
         ], order="name, id")
         outside = cos._cs_billed_outside_claims()
-        claims = PA.search([
-            ("project_id", "=", project.id),
-            ("state", "in", _BILLED_STATES),
-        ])
-        last = max(claims, key=lambda p: p._cs_sort_key()) if claims else PA.browse()
+        last = PA._cs_latest_billed(project)
         lines = self.env["cs.payment.application.line"].sudo().search([
             ("change_order_id", "in", cos.ids),
             ("application_id.state", "in", _BILLED_STATES),
@@ -1043,17 +1201,23 @@ class CsPaymentApplicationLine(models.Model):
 
     @api.model_create_multi
     def create(self, vals_list):
+        parents = self.env["cs.payment.application"].browse([
+            vals["application_id"] for vals in vals_list
+            if vals.get("application_id")])
+        parents._cs_check_locked()
         recs = super().create(vals_list)
         recs._cs_sync_header()
         return recs
 
     def write(self, vals):
+        self.mapped("application_id")._cs_check_locked()
         res = super().write(vals)
         self._cs_sync_header()
         return res
 
     def unlink(self):
         apps = self.mapped("application_id")
+        apps._cs_check_locked()
         res = super().unlink()
         apps._sync_completed_from_lines()
         return res
