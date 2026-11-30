@@ -102,12 +102,14 @@
         padding-top: 4px; position: relative; z-index: 2;
     }
 
-    // Money tab: progress billing summary, stacked on a phone.
+    // Billing tab: progress summary, stacked on a phone (one column at
+    // ~390px, two from a small tablet, three on desktop).
     .o_cs_billing {
         .o_cs_bill_sum {
-            display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+            display: grid; grid-template-columns: minmax(0, 1fr);
             gap: 8px; margin-bottom: 10px;
-            @media (min-width: 768px) { grid-template-columns: repeat(4, minmax(0, 200px)); }
+            @media (min-width: 480px) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            @media (min-width: 768px) { grid-template-columns: repeat(3, minmax(0, 220px)); }
             > div {
                 border: 1px solid #e2e5e9; border-radius: 8px; padding: 8px 10px;
                 display: flex; flex-direction: column; min-width: 0;
@@ -120,5 +122,7 @@
             display: flex; gap: 8px; align-items: center; margin-bottom: 8px;
             .btn-primary { min-height: 44px; }
         }
+        .o_cs_changes { margin-top: 14px; }
+        .o_cs_co_where { word-break: break-word; }
     }
 }

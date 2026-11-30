@@ -195,12 +195,18 @@ class TestProgressBilling(TransactionCase):
         with self.assertRaises(Exception):
             pa2.action_release_holdback()
         self.assertIn(pa2.invoice_id, co1.invoice_ids)
-        # Money tab figures.
+        # Billing tab: the sales-order change counts in billed to date, once.
+        # Holdback stays on the claim total (110,000), not the sales order.
         job = self.job.with_user(self.pm)
-        self.assertEqual(job.cs_billed_to_date, 110000)
+        self.assertEqual(job.cs_billed_to_date, 115000)
         self.assertEqual(job.cs_billed_remaining, 0)
+        self.assertAlmostEqual(job.cs_billed_percent, 100.0)
         self.assertEqual(job.cs_holdback_withheld, 11000)
         self.assertIn("Draft", job.cs_holdback_invoice_status)
+        self.assertEqual(co1.cs_bill_state, "billed")
+        self.assertIn("Claim", co1.cs_billed_on)
+        self.assertEqual(co2.cs_bill_state, "billed")
+        self.assertIn(co2.sale_order_id.name, co2.cs_billed_on)
 
     def test_amount_mode_and_third_claim_via_wizard(self):
         for amount in (30000, 20000, 30000):
@@ -241,5 +247,200 @@ class TestProgressBilling(TransactionCase):
             [(False, "form")])
         self.job.with_user(self.pm).web_read({
             "cs_billed_to_date": {}, "cs_billed_remaining": {},
-            "cs_holdback_invoice_status": {},
+            "cs_holdback_invoice_status": {}, "cs_billing_co_ids": {},
             "cs_payment_application_ids": {"fields": {"name": {}}}})
+
+    def _ensure_income_account(self):
+        """A posted invoice needs an income account. Load the generic chart
+        once, then point the change-order product at an income account."""
+        company = self.env.company
+        if not company.chart_template:
+            self.env["account.chart.template"].try_loading(
+                "generic_coa", company, install_demo=False)
+        income = self.env["account.account"].search([
+            ("account_type", "=", "income"),
+            ("company_ids", "in", company.id),
+        ], limit=1)
+        self.assertTrue(income, "generic chart has an income account")
+        product = self.env.ref("cs_controls.product_change_order")
+        if not product.property_account_income_id:
+            product.property_account_income_id = income
+        progress = self.env["cs.payment.application"]._cs_progress_product()
+        if not progress.property_account_income_id:
+            progress.property_account_income_id = income
+        return income
+
+    def _move_ids(self):
+        return set(self.env["account.move"].sudo().search([]).ids)
+
+    def _claim_ids(self):
+        return set(self.env["cs.payment.application"].sudo().search([]).ids)
+
+    # ---- Billing tab: changes are part of billed / left to bill ----------
+    def test_so_billed_changes_count_in_billed_to_date(self):
+        """(a) Original 25,000 plus 34,840.24 already billed on sales orders
+        reads as fully billed. The three changes are billed, not a side tile.
+        (e) The claim stays at 0% holdback with its holdback invoice; opening
+        Bill progress and discarding does not add lines or invoices."""
+        self._ensure_income_account()
+        job = self._job("PB Screenshot", 25000.0, 10.0)
+        amounts = (20000.0, 10000.0, 4840.24)
+        cos = []
+        for amount, title in zip(amounts, ("Reader A", "Reader B", "Reader C")):
+            co = self._co(job, amount, title)
+            co.action_bill_via_sale()
+            cos.append(co)
+        so = cos[0].sale_order_id
+        self.assertEqual(cos[2].sale_order_id, so)
+        so.action_confirm()
+        so_invoice = so._create_invoices()
+        so_invoice.action_post()
+        self.assertEqual(so_invoice.state, "posted")
+        pa = self.env["cs.payment.application"].with_user(self.pm).create({
+            "project_id": job.id, "completed_to_date": 25000.0,
+            "holdback_percent": 0.0,
+            "period_end": fields.Date.to_date("2026-11-11")})
+        pa.action_submit()
+        pa.with_user(self.acct).action_approve_and_invoice()
+        self.assertFalse(pa.holdback_invoice_id,
+                         "0% holdback does not draft a holdback invoice")
+        hb = pa.with_user(self.acct)._cs_create_holdback_invoice()
+        hb.action_post()
+        self.assertEqual(hb.state, "posted")
+        self.assertTrue(pa.holdback_released)
+        self.assertFalse(pa.line_ids, "this claim has no schedule of values")
+
+        moves = self._move_ids()
+        claims = self._claim_ids()
+        lines = list(pa.line_ids.ids)
+        job_pm = job.with_user(self.pm)
+        self.assertAlmostEqual(job_pm.cs_contract_value, 59840.24, places=2)
+        self.assertAlmostEqual(job_pm.cs_billed_to_date, 59840.24, places=2)
+        self.assertAlmostEqual(job_pm.cs_billed_percent, 100.0, places=2)
+        self.assertAlmostEqual(job_pm.cs_billed_remaining, 0.0, places=2)
+        self.assertEqual(job_pm.cs_holdback_withheld, 0.0)
+        self.assertEqual(set(job_pm.cs_billing_co_ids.ids), {c.id for c in cos})
+        for co in cos:
+            co_pm = co.with_user(self.pm)
+            self.assertEqual(co_pm.cs_bill_state, "billed")
+            self.assertEqual(
+                dict(co_pm._fields["cs_bill_state"].selection)["billed"],
+                "Billed")
+            self.assertIn("Sales order %s" % co.sale_order_id.name,
+                          co_pm.cs_billed_on)
+            self.assertIn(so_invoice.name, co_pm.cs_billed_on)
+        # Claim math is unchanged: 100% of what claims can bill, holdback 0.
+        self.assertAlmostEqual(pa.percent_complete, 100.0, places=2)
+        self.assertEqual(pa.holdback_to_date, 0.0)
+        self.assertTrue(pa._cs_is_final())
+        self.assertFalse(pa._cs_auto_release_holdback())
+
+        wiz = self._wizard(job, percent=100)
+        self.assertFalse(wiz.line_ids,
+                         "sales-order changes are not claim lines")
+        self.assertAlmostEqual(wiz.billed_to_date, 59840.24, places=2)
+        self.assertIn("Nothing new", wiz.warning or "")
+        with self.assertRaises(UserError):
+            wiz.action_send()
+        wiz.unlink()
+        self.assertEqual(self._move_ids(), moves)
+        self.assertEqual(self._claim_ids(), claims)
+        self.assertEqual(pa.line_ids.ids, lines)
+        self.assertEqual(pa.holdback_invoice_id, hb)
+        self.assertEqual(hb.state, "posted")
+
+    def test_unbilled_approved_change_is_left_to_bill(self):
+        """(b) An approved change with no sales order, no posted or sent
+        invoice and no claim is not billed yet, is left to bill, and is a
+        Bill progress line. Draft and submitted changes are not."""
+        job = self._job("PB Open Change", 20000.0, 0.0)
+        approved = self._co(job, 7500.0, "Not billed yet")
+        self.env["cs.change.order"].create({
+            "project_id": job.id, "title": "Still a draft", "state": "draft",
+            "amount_approved": 9999.0})
+        self.env["cs.change.order"].create({
+            "project_id": job.id, "title": "Waiting on the client",
+            "state": "submitted", "amount_approved": 8888.0})
+        moves = self._move_ids()
+        claims = self._claim_ids()
+        job_pm = job.with_user(self.pm)
+        self.assertAlmostEqual(job_pm.cs_contract_value, 27500.0, places=2)
+        self.assertEqual(job_pm.cs_billed_to_date, 0.0)
+        self.assertAlmostEqual(job_pm.cs_billed_remaining, 27500.0, places=2)
+        self.assertEqual(job_pm.cs_billing_co_ids, approved)
+        self.assertEqual(approved.cs_bill_state, "not_billed")
+        self.assertEqual(
+            dict(approved._fields["cs_bill_state"].selection)["not_billed"],
+            "Not billed yet")
+        self.assertFalse(approved.cs_billed_on)
+        wiz = self._wizard(job, percent=0)
+        self.assertEqual(wiz.line_ids.change_order_id, approved)
+        wiz.unlink()
+        self.assertEqual(self._move_ids(), moves)
+        self.assertEqual(self._claim_ids(), claims)
+
+    def test_claim_billed_change_is_not_added_from_the_sales_order(self):
+        """(c) A change billed on a claim stays billed. Putting it on a
+        sales order afterwards does not add it a second time."""
+        job = self._job("PB Once", 10000.0, 0.0)
+        co = self._co(job, 4000.0, "On the claim")
+        pa = self.env["cs.payment.application"].browse(
+            self._wizard(job, percent=100).action_send()["res_id"])
+        pa.with_user(self.acct).action_approve_and_invoice()
+        co.action_bill_via_sale()
+        job_pm = job.with_user(self.pm)
+        self.assertEqual(job_pm.cs_billed_to_date, 14000.0)
+        self.assertEqual(job_pm.cs_billed_remaining, 0.0)
+        self.assertEqual(co.cs_bill_state, "billed")
+        self.assertIn("Claim %s" % pa.name, co.cs_billed_on)
+        self.assertNotIn(co.sale_order_id.name, co.cs_billed_on)
+
+    def test_bill_progress_refuses_sales_order_change(self):
+        """(d) Bill progress will not put a sales-order change on a claim
+        or on the claim's invoice, even if a line is forced onto the screen."""
+        job = self._job("PB No Double", 10000.0, 0.0)
+        co = self._co(job, 3000.0, "Already on the sales order")
+        co.action_bill_via_sale()
+        wiz = self._wizard(job, percent=50)
+        self.assertFalse(wiz.line_ids)
+        self.env["cs.progress.claim.wizard.line"].create({
+            "wizard_id": wiz.id,
+            "change_order_id": co.id,
+            "contract_amount": co.amount_approved,
+            "percent_done": 100.0,
+        })
+        pa = self.env["cs.payment.application"].browse(
+            wiz.action_send()["res_id"])
+        self.assertFalse(pa.line_ids.filtered("change_order_id"))
+        self.assertNotIn(co.name, " ".join(pa.line_ids.mapped("description")))
+        pa.with_user(self.acct).action_approve_and_invoice()
+        names = pa.invoice_id.invoice_line_ids.mapped("name")
+        self.assertFalse(any(co.name in (n or "") for n in names), names)
+        self.assertNotIn(pa.invoice_id, co.invoice_ids)
+
+    def test_so_billed_change_does_not_release_holdback_early(self):
+        """Counting a sales-order change as billed must not make an 80%
+        claim look final, and must not change the holdback on that claim."""
+        job = self._job("PB Eighty", 25000.0, 10.0)
+        co = self._co(job, 34840.24, "Billed outside the claim")
+        co.action_bill_via_sale()
+        moves = self._move_ids()
+        pa = self._pa(job, 20000.0, "04-30", "invoiced")
+        self.assertAlmostEqual(pa.percent_complete, 80.0, places=2)
+        self.assertEqual(pa.holdback_to_date, 2000.0)
+        self.assertFalse(pa._cs_is_final())
+        self.assertFalse(pa.holdback_invoice_id)
+        self.assertFalse(pa._cs_auto_release_holdback())
+        # The progress invoice is the only new move.
+        self.assertEqual(self._move_ids() - moves, {pa.invoice_id.id})
+        job_pm = job.with_user(self.pm)
+        self.assertAlmostEqual(job_pm.cs_billed_to_date, 54840.24, places=2)
+        self.assertAlmostEqual(job_pm.cs_billed_remaining, 5000.0, places=2)
+        self.assertEqual(job_pm.cs_holdback_withheld, 2000.0)
+        self.assertEqual(co.cs_bill_state, "billed")
+
+    def test_empty_contract_mentions_billing_tab(self):
+        job = self._job("PB Empty", 0.0, 0.0)
+        wiz = self._wizard(job, percent=100)
+        self.assertIn("Billing tab", wiz.warning or "")
+        self.assertNotIn("Money", wiz.warning or "")

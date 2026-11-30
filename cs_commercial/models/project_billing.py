@@ -5,7 +5,7 @@ _MONEY_GROUPS = "cs_core.group_cs_pm,cs_core.group_cs_accounting"
 
 class ProjectProject(models.Model):
     """Progress billing on the job: the claims list and billed-to-date
-    figures for the Money tab, and the Bill progress entry point. Display
+    figures for the Billing tab, and the Bill progress entry point. Display
     only; nothing here is stored on the project."""
     _inherit = "project.project"
 
@@ -15,7 +15,8 @@ class ProjectProject(models.Model):
     cs_billed_to_date = fields.Monetary(
         string="Billed to Date", currency_field="currency_id",
         compute="_compute_cs_billing", groups=_MONEY_GROUPS,
-        help="Completed to date on the latest approved or invoiced claim.")
+        help="Latest approved or invoiced claim, plus approved changes "
+             "billed on a sales order or invoice that no claim has billed.")
     cs_billed_percent = fields.Float(
         string="Billed %", compute="_compute_cs_billing", groups=_MONEY_GROUPS)
     cs_co_outside_total = fields.Monetary(
@@ -24,19 +25,32 @@ class ProjectProject(models.Model):
     cs_billed_remaining = fields.Monetary(
         string="Left to Bill", currency_field="currency_id",
         compute="_compute_cs_billing", groups=_MONEY_GROUPS,
-        help="Revised contract, less changes billed on the sales order, less "
-             "billed to date on claims.")
+        help="Contract value less billed to date. An approved change that "
+             "has not been billed yet is included here.")
     cs_holdback_withheld = fields.Monetary(
         string="Holdback Withheld", currency_field="currency_id",
         compute="_compute_cs_billing", groups=_MONEY_GROUPS)
     cs_holdback_invoice_status = fields.Char(
         string="Holdback Invoice", compute="_compute_cs_billing",
         groups=_MONEY_GROUPS)
+    cs_billing_co_ids = fields.Many2many(
+        "cs.change.order", string="Changes", compute="_compute_cs_billing",
+        groups=_MONEY_GROUPS,
+        help="Approved changes on this job, with whether each one has been "
+             "billed. Draft and submitted changes are not listed.")
 
+    @api.depends(
+        "cs_contract_amount",
+        "cs_payment_application_ids.state",
+        "cs_payment_application_ids.completed_to_date",
+        "cs_payment_application_ids.holdback_to_date",
+        "cs_payment_application_ids.holdback_invoice_id",
+        "cs_payment_application_ids.line_ids.completed_to_date",
+        "cs_payment_application_ids.line_ids.change_order_id")
     @api.depends_context("uid")
     def _compute_cs_billing(self):
         PA = self.env["cs.payment.application"].sudo()
-        CO = self.env["cs.change.order"].sudo()
+        CO = self.env["cs.change.order"]
         for rec in self:
             if not isinstance(rec.id, int):
                 rec.update({"cs_billed_to_date": 0.0, "cs_billed_percent": 0.0,
@@ -44,24 +58,16 @@ class ProjectProject(models.Model):
                             "cs_billed_remaining": 0.0,
                             "cs_holdback_withheld": 0.0,
                             "cs_holdback_invoice_status": False})
+                rec.cs_billing_co_ids = CO.browse()
                 continue
-            claims = PA.search([("project_id", "=", rec.id),
-                                ("state", "in", ("approved", "invoiced"))])
-            last = max(claims, key=lambda p: p._cs_sort_key()) if claims \
-                else PA.browse()
-            cos = CO.search([("project_id", "=", rec.id),
-                             ("state", "in", ("approved", "billed", "paid",
-                                              "closed"))])
-            outside = sum(cos._cs_billed_outside_claims().mapped(
-                "amount_approved"))
-            revised = (rec.sudo().cs_contract_amount or 0.0) + sum(
-                cos.mapped("amount_approved"))
-            claimable = revised - outside
-            rec.cs_billed_to_date = last.completed_to_date
-            rec.cs_billed_percent = (last.completed_to_date / claimable * 100.0
-                                     if claimable else 0.0)
-            rec.cs_co_outside_total = outside
-            rec.cs_billed_remaining = claimable - last.completed_to_date
+            snap = CO._cs_job_billing(rec)
+            last = snap["last"]
+            rec.cs_billed_to_date = snap["billed_to_date"]
+            rec.cs_billed_percent = snap["percent"]
+            rec.cs_co_outside_total = sum(
+                snap["outside"].mapped("amount_approved"))
+            rec.cs_billed_remaining = snap["remaining"]
+            rec.cs_billing_co_ids = snap["changes"]
             rec.cs_holdback_withheld = last.holdback_to_date
             hb = PA.search([("project_id", "=", rec.id),
                             ("holdback_invoice_id", "!=", False),

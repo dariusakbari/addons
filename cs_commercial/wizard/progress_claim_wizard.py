@@ -130,10 +130,11 @@ class CsProgressClaimWizard(models.TransientModel):
             wiz.claimable_contract = original + approved - out_total
             wiz.holdback_percent = self._cs_holdback_percent(project)
             wiz.previous_claim_id = prev
-            wiz.billed_to_date = prev.completed_to_date
-            wiz.billed_percent = (
-                prev.completed_to_date / wiz.claimable_contract * 100.0
-                if wiz.claimable_contract else 0.0)
+            # Same figures as the Billing tab: claims plus changes billed
+            # outside claims. The claim itself still bills only claimable work.
+            snap = self.env["cs.change.order"]._cs_job_billing(project)
+            wiz.billed_to_date = snap["billed_to_date"]
+            wiz.billed_percent = snap["percent"]
             wiz.last_claim_label = (
                 "%s · %s · %.0f%%" % (
                     prev.name, prev.period_end and
@@ -232,7 +233,7 @@ class CsProgressClaimWizard(models.TransientModel):
         if self.pending_claim_label:
             return self.pending_claim_label
         if not self.claimable_contract:
-            return "This job has no contract value yet (Money tab)."
+            return "This job has no contract value yet (Billing tab)."
         if float_compare(self.base_to_date, self.original_contract,
                          precision_rounding=rnd) > 0:
             return "The base contract can't go over 100%."

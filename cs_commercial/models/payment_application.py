@@ -594,6 +594,35 @@ class CsPaymentApplication(models.Model):
 class CsChangeOrder(models.Model):
     _inherit = "cs.change.order"
 
+    cs_claim_line_ids = fields.One2many(
+        "cs.payment.application.line", "change_order_id",
+        string="Claim Lines")
+    cs_bill_state = fields.Selection(
+        [("billed", "Billed"), ("not_billed", "Not billed yet")],
+        string="Billing", compute="_compute_cs_bill_display")
+    cs_billed_on = fields.Char(
+        string="Billed on", compute="_compute_cs_bill_display",
+        help="Where this change was billed, when it has been billed.")
+
+    @api.depends(
+        "state", "amount_approved", "sale_order_id", "sale_line_id",
+        "sale_order_id.state", "sale_order_id.invoice_ids.state",
+        "sale_order_id.invoice_ids.is_move_sent",
+        "invoice_ids.state", "invoice_ids.is_move_sent",
+        "cs_claim_line_ids.completed_to_date",
+        "cs_claim_line_ids.application_id.state",
+        "cs_claim_line_ids.application_id.invoice_id",
+        "project_id")
+    def _compute_cs_bill_display(self):
+        snaps = {}
+        for project in self.mapped("project_id"):
+            if isinstance(project.id, int):
+                snaps[project.id] = self._cs_job_billing(project)
+        for co in self:
+            row = snaps.get(co.project_id.id, {}).get("rows", {}).get(co.id, {})
+            co.cs_bill_state = row.get("state") or "not_billed"
+            co.cs_billed_on = row.get("where") or False
+
     def _cs_billed_outside_claims(self):
         """Approved changes that are billed (or queued to bill) somewhere
         other than a progress claim, so a claim must never bill them:
@@ -626,6 +655,143 @@ class CsChangeOrder(models.Model):
             if on_so or other_invoices or marked:
                 outside |= co
         return self.browse(outside.ids)
+
+    @api.model
+    def _cs_job_billing(self, project):
+        """Display figures for one job. Nothing is written.
+
+        Billed to date is the latest approved or invoiced claim's completed
+        to date, plus approved changes billed outside claims that no claim
+        has billed. A change a claim has already billed is not added again
+        from the sales order. Draft and submitted changes are left out.
+        """
+        PA = self.env["cs.payment.application"].sudo()
+        empty_rows = {}
+        if not project or not isinstance(project.id, int):
+            return {
+                "changes": self.browse(),
+                "outside": self.browse(),
+                "last": PA.browse(),
+                "billed_to_date": 0.0,
+                "percent": 0.0,
+                "remaining": 0.0,
+                "revised": 0.0,
+                "rows": empty_rows,
+            }
+        project = project.sudo()
+        cos = self.sudo().search([
+            ("project_id", "=", project.id),
+            ("state", "in", ("approved", "billed", "paid", "closed")),
+        ], order="name, id")
+        outside = cos._cs_billed_outside_claims()
+        outside_ids = set(outside.ids)
+        claims = PA.search([
+            ("project_id", "=", project.id),
+            ("state", "in", _BILLED_STATES),
+        ])
+        last = max(claims, key=lambda p: p._cs_sort_key()) if claims else PA.browse()
+        lines = self.env["cs.payment.application.line"].sudo().search([
+            ("change_order_id", "in", cos.ids),
+            ("application_id.state", "in", _BILLED_STATES),
+        ]) if cos else self.env["cs.payment.application.line"]
+        best = {}
+        for line in lines:
+            cur = best.get(line.change_order_id.id)
+            if (not cur or line.application_id._cs_sort_key()
+                    >= cur.application_id._cs_sort_key()):
+                best[line.change_order_id.id] = line
+        claim_moves = PA.search([
+            ("project_id", "=", project.id),
+            "|", ("invoice_id", "!=", False),
+            ("holdback_invoice_id", "!=", False),
+        ])
+        claim_move_ids = set(claim_moves.mapped("invoice_id").ids) | set(
+            claim_moves.mapped("holdback_invoice_id").ids)
+        cur = project.currency_id or self.env.company.currency_id
+        rnd = cur.rounding
+        header = last.completed_to_date or 0.0
+        extra = 0.0
+        rows = {}
+        for co in cos:
+            line = best.get(co.id)
+            claim_amt = line.completed_to_date if line else 0.0
+            on_claim = float_compare(claim_amt, 0.0, precision_rounding=rnd) > 0
+            if on_claim:
+                # The latest claim's completed-to-date is cumulative, so this
+                # amount is already in `header`. Do not add the sales order.
+                counted = claim_amt
+                add = 0.0
+                where = self._cs_claim_where(line)
+            elif co.id in outside_ids:
+                counted = co.amount_approved or 0.0
+                add = counted
+                where = self._cs_outside_where(co, claim_move_ids)
+            else:
+                counted = 0.0
+                add = 0.0
+                where = False
+            extra += add
+            fully = (co.amount_approved and float_compare(
+                counted, co.amount_approved, precision_rounding=rnd) >= 0)
+            rows[co.id] = {
+                "state": "billed" if fully else "not_billed",
+                "where": where if (fully or on_claim or add) and where else False,
+            }
+        revised = cur.round((project.cs_contract_amount or 0.0)
+                            + sum(cos.mapped("amount_approved")))
+        billed = cur.round(header + extra)
+        remaining = cur.round(revised - billed)
+        percent = ((billed / revised * 100.0)
+                   if not float_is_zero(revised, precision_rounding=rnd) else 0.0)
+        return {
+            "changes": self.browse(cos.ids),
+            "outside": self.browse(outside.ids),
+            "last": last,
+            "billed_to_date": billed,
+            "percent": percent,
+            "remaining": remaining,
+            "revised": revised,
+            "rows": rows,
+        }
+
+    @api.model
+    def _cs_claim_where(self, line):
+        """Plain label for a change billed on a progress claim."""
+        pa = line.application_id.sudo()
+        bits = ["Claim %s" % pa.name]
+        inv = pa.invoice_id.sudo()
+        if inv and inv.state != "cancel" and inv.name and inv.name != "/":
+            bits.append(inv.name)
+        return " · ".join(bits)
+
+    @api.model
+    def _cs_outside_where(self, co, claim_move_ids):
+        """Plain label for a change billed on a sales order or other invoice."""
+        co = co.sudo()
+        so = co.sale_order_id or co.sale_line_id.order_id
+        invoices = co.invoice_ids
+        if so:
+            invoices |= so.invoice_ids
+        invoices = invoices.sudo().filtered(
+            lambda m: m.state != "cancel" and m.id not in claim_move_ids)
+        bits = []
+        if so and so.state != "cancel" and so.name and so.name != "/":
+            bits.append("Sales order %s" % so.name)
+        posted = []
+        draft = False
+        for inv in invoices:
+            if inv.state == "posted" or inv.is_move_sent:
+                if inv.name and inv.name != "/":
+                    posted.append(inv.name)
+            elif inv.state == "draft":
+                draft = True
+        if posted:
+            bits.append(", ".join(dict.fromkeys(posted)))
+        elif draft and not bits:
+            bits.append("Draft invoice")
+        if not bits:
+            return "Marked billed"
+        return " · ".join(bits)
 
 
 class CsPaymentApplicationLine(models.Model):

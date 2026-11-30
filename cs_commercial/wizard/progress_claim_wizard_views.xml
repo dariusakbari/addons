@@ -24,7 +24,7 @@
                     <div class="o_cs_claim_row o_cs_claim_strong"><span>Revised contract</span><field name="revised_contract"/></div>
                     <div class="o_cs_claim_row" invisible="not co_outside_total"><span>Changes billed on sales order</span><field name="co_outside_total"/></div>
                     <div class="o_cs_claim_hint" invisible="not co_outside_note">Not billed here: <field name="co_outside_note" class="d-inline"/></div>
-                    <div class="o_cs_claim_row"><span>Billed to date</span><span class="text-end"><field name="billed_to_date" class="d-inline"/> · <field name="billed_percent" widget="float" digits="[16,0]" class="d-inline"/>%</span></div>
+                    <div class="o_cs_claim_row"><span>Billed to date</span><span class="text-end"><field name="billed_to_date" class="d-inline"/> · <field name="billed_percent" widget="float" digits="[16,0]" class="d-inline"/>% of contract value</span></div>
                     <div class="o_cs_claim_row"><span>Last claim</span><field name="last_claim_label"/></div>
                 </div>
 
