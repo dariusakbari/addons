@@ -479,8 +479,10 @@ class CsPaymentApplication(models.Model):
         # Change orders this claim bills in full are linked to its invoice,
         # so posting it moves them to Billed (cs_ux) like an SO invoice.
         for sl in self.line_ids.filtered("change_order_id"):
-            if float_compare(sl.completed_to_date, sl.scheduled_value,
-                             precision_rounding=self.currency_id.rounding) >= 0:
+            # Same-sign cover. A credit billed to -500 of -1,000 is not full.
+            if self.env["cs.change.order"]._cs_covers(
+                    sl.completed_to_date, sl.scheduled_value,
+                    self.currency_id.rounding):
                 sl.change_order_id.sudo().invoice_ids = [(4, move.id)]
         # Final claim: draft the holdback invoice too (never posted/sent).
         self._cs_auto_release_holdback()

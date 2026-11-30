@@ -92,23 +92,32 @@ class CsProgressClaimWizard(models.TransientModel):
             return 10.0
 
     def _cs_claimable_changes(self, project, cos, outside, prev):
-        """Changes Bill progress may put on the next claim."""
+        """Changes Bill progress may put on the next claim.
+
+        A sales-order change that was never on a claim stays out. A change
+        a previous claim already billed stays, and is capped later. A change
+        marked billed, paid or closed with no claim line stays out. An
+        outside change with no sales order is offered only when a posted
+        non-claim amount can be attributed to it and some of the approved
+        amount is still unbilled.
+        """
         CO = self.env["cs.change.order"]
         claim_moves = CO._cs_claim_move_ids(project)
         cur = project.sudo().currency_id or self.env.company.currency_id
         rnd = cur.rounding
-        prev_by_co = {
-            pl.change_order_id.id: pl.completed_to_date
-            for pl in prev.line_ids.filtered("change_order_id")}
+        prev_ids = set(prev.line_ids.filtered(
+            "change_order_id").mapped("change_order_id").ids)
         claim_cos = (cos - outside) | prev.line_ids.mapped(
             "change_order_id").sudo()
         for co in outside:
-            if CO._cs_live_sale_order(co):
+            if co.id in prev_ids or CO._cs_live_sale_order(co):
                 continue
-            done = prev_by_co.get(co.id, 0.0)
-            ceiling = co._cs_next_claim_ceiling(done, claim_moves, cur)
-            if (float_is_zero(done, precision_rounding=rnd)
-                    and float_is_zero(ceiling, precision_rounding=rnd)):
+            if co.state in ("billed", "paid", "closed"):
+                continue
+            if not CO._cs_posted_change_lines(co, claim_moves):
+                continue
+            ceiling = co._cs_next_claim_ceiling(0.0, claim_moves, cur)
+            if float_is_zero(ceiling, precision_rounding=rnd):
                 continue
             claim_cos |= co
         return claim_cos

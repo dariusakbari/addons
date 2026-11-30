@@ -902,6 +902,76 @@ class TestProgressBilling(TransactionCase):
         self.assertFalse(pa3._cs_auto_release_holdback())
         self.assertEqual(self._mail_count(), mails)
 
+    def test_outside_change_is_not_offered_twice(self):
+        """Marked-billed and an unattributable multi-line invoice stay off
+        the claim. A single attributable line leaves only the remainder."""
+        job = self._job("PB No Double", 10000.0, 0.0)
+        marked = self._co(job, 3000.0, "Marked billed")
+        marked.state = "billed"
+        self.assertEqual(marked.cs_billed_on, "Marked billed")
+        self.assertEqual(job.cs_billed_to_date, 3000.0)
+        moves = self._move_ids()
+        claims = self._claim_ids()
+        wiz = self._wizard(job, percent=50)
+        self.assertNotIn(marked, wiz.line_ids.change_order_id)
+        wiz.unlink()
+        self.assertEqual(self._move_ids(), moves)
+        self.assertEqual(self._claim_ids(), claims)
+        sent = self.env["cs.payment.application"].browse(
+            self._wizard(job, percent=50).action_send()["res_id"])
+        self.assertFalse(sent.line_ids.filtered(
+            lambda l: l.change_order_id == marked))
+
+        shared = self._job("PB Shared Invoice", 10000.0, 0.0)
+        co = self._co(shared, 3000.0, "One line of a bigger invoice")
+        inv = self._plain_invoice(shared.partner_id, [
+            ("This change", 3000.0), ("Another change", 4000.0)])
+        co.invoice_ids = [(4, inv.id)]
+        self.assertEqual(co.cs_bill_state, "not_billed")
+        moves = self._move_ids()
+        claims = self._claim_ids()
+        wiz = self._wizard(shared, percent=50)
+        self.assertNotIn(co, wiz.line_ids.change_order_id)
+        wiz.unlink()
+        self.assertEqual(self._move_ids(), moves)
+        self.assertEqual(self._claim_ids(), claims)
+        sent = self.env["cs.payment.application"].browse(
+            self._wizard(shared, percent=50).action_send()["res_id"])
+        self.assertFalse(sent.line_ids.filtered(
+            lambda l: l.change_order_id == co))
+
+        rest = self._job("PB Remainder", 10000.0, 0.0)
+        part = self._co(rest, 3000.0, "Single invoice line")
+        one = self._plain_invoice(rest.partner_id, [("Just this change", 1000.0)])
+        part.invoice_ids = [(4, one.id)]
+        wiz = self._wizard(rest, percent=100)
+        line = wiz.line_ids.filtered(lambda l: l.change_order_id == part)
+        self.assertEqual(line.billable_to_date, 2000.0)
+        self.assertEqual(line.this_period, 2000.0)
+        pa = self.env["cs.payment.application"].browse(
+            wiz.action_send()["res_id"])
+        self.assertEqual(pa.line_ids.filtered(
+            lambda l: l.change_order_id == part).this_period_amount, 2000.0)
+        pa.with_user(self.acct).action_approve_and_invoice()
+        self.assertAlmostEqual(rest.cs_billed_to_date, 13000.0, places=2)
+        self.assertEqual(part.cs_bill_state, "billed")
+        self.assertNotIn(pa.invoice_id, part.invoice_ids)
+
+    def test_credit_claim_links_only_when_covered(self):
+        """A credit billed halfway is not linked as fully billed."""
+        job = self._job("PB Credit Link", 10000.0, 0.0)
+        half = self._co(job, -1000.0, "Half credit")
+        pa = self.env["cs.payment.application"].browse(
+            self._wizard(job, percent=50).action_send()["res_id"])
+        pa.with_user(self.acct).action_approve_and_invoice()
+        self.assertNotIn(pa.invoice_id, half.invoice_ids)
+        full_job = self._job("PB Credit Link Full", 10000.0, 0.0)
+        full = self._co(full_job, -1000.0, "Whole credit")
+        pa2 = self.env["cs.payment.application"].browse(
+            self._wizard(full_job, percent=100).action_send()["res_id"])
+        pa2.with_user(self.acct).action_approve_and_invoice()
+        self.assertIn(pa2.invoice_id, full.invoice_ids)
+
     def test_unbilled_credit_is_not_billed(self):
         """A credit is not Billed just because zero is greater than a
         negative approved amount. It is not added into billed to date.
