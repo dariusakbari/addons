@@ -56,14 +56,12 @@ class ProjectProject(models.Model):
         "cs_billing_source_co_ids.sale_line_id",
         "cs_billing_source_co_ids.sale_order_id",
         "cs_billing_source_co_ids.sale_order_id.state",
-        "cs_billing_source_co_ids.sale_order_id.invoice_ids.state",
-        "cs_billing_source_co_ids.sale_order_id.invoice_ids.is_move_sent",
+        "cs_billing_source_co_ids.sale_line_id.invoice_lines.price_subtotal",
+        "cs_billing_source_co_ids.sale_line_id.invoice_lines.move_id.state",
         "cs_billing_source_co_ids.sale_line_id.order_id",
         "cs_billing_source_co_ids.sale_line_id.order_id.state",
-        "cs_billing_source_co_ids.sale_line_id.order_id.invoice_ids.state",
-        "cs_billing_source_co_ids.sale_line_id.order_id.invoice_ids.is_move_sent",
         "cs_billing_source_co_ids.invoice_ids.state",
-        "cs_billing_source_co_ids.invoice_ids.is_move_sent",
+        "cs_billing_source_co_ids.invoice_ids.invoice_line_ids.price_subtotal",
         "cs_billing_source_co_ids.cs_claim_line_ids.completed_to_date",
         "cs_billing_source_co_ids.cs_claim_line_ids.application_id.state")
     @api.depends_context("uid")

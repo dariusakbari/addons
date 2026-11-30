@@ -295,10 +295,10 @@
                         <field name="cs_billing_co_ids" nolabel="1" readonly="1" class="o_cs_billing_cos">
                             <list create="0" delete="0" default_order="name, id">
                                 <field name="currency_id" column_invisible="1"/>
-                                <field name="name" string="Change"/>
+                                <field name="name" string="Change" class="o_cs_co_num"/>
                                 <field name="title"/>
                                 <field name="amount_approved" string="Amount"/>
-                                <field name="cs_bill_state" string="Billing" widget="badge" decoration-success="cs_bill_state == 'billed'" decoration-warning="cs_bill_state == 'not_billed'"/>
+                                <field name="cs_bill_state" string="Billing" widget="badge" width="176px" decoration-success="cs_bill_state == 'billed'" decoration-warning="cs_bill_state == 'not_billed'"/>
                                 <field name="cs_billed_on" string="Billed on"/>
                             </list>
                             <kanban class="o_cs_sub_kanban" create="0">

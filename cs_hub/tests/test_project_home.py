@@ -83,6 +83,7 @@ class TestProjectHome(TransactionCase):
         self.assertIn('name="cs_money"', arch)
         self.assertIn('name="cs_billing_co_ids"', arch)
         self.assertIn('name="cs_bill_state"', arch)
+        self.assertIn('width="176px"', arch)
         self.assertIn('name="cs_billed_on"', arch)
         self.assertIn("% of contract value", arch)
         self.assertNotIn("Changes billed on SO", arch)

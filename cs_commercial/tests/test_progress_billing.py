@@ -536,6 +536,71 @@ class TestProgressBilling(TransactionCase):
         self.assertIn(partial, wiz.line_ids.change_order_id)
         wiz.unlink()
 
+    def test_so_invoice_counts_only_this_change_line(self):
+        """An invoice of one change on a shared sales order does not bill
+        the other change. A partial invoice of the change's own line bills
+        only that untaxed amount. A draft flagged sent does not count."""
+        self._ensure_income_account()
+        job = self._job("PB Shared SO", 10000.0, 0.0)
+        first = self._co(job, 1000.0, "On the invoice")
+        second = self._co(job, 4000.0, "Not on the invoice")
+        first.action_bill_via_sale()
+        second.action_bill_via_sale()
+        so = first.sale_order_id
+        self.assertEqual(second.sale_order_id, so)
+        so.action_confirm()
+        invoice = so._create_invoices()
+        other = invoice.invoice_line_ids.filtered(
+            lambda l: second.sale_line_id in l.sale_line_ids)
+        other.unlink()
+        invoice.is_move_sent = True
+        self.assertEqual(invoice.state, "draft")
+        self.assertEqual(first.cs_bill_state, "not_billed")
+        self.assertEqual(second.cs_bill_state, "not_billed")
+        self.assertEqual(job.cs_billed_to_date, 0.0)
+        self.assertEqual(
+            second.cs_billed_on,
+            "Sales order %s · not invoiced" % so.name)
+        invoice.action_post()
+        cur = job.currency_id
+        own = invoice.invoice_line_ids.filtered(
+            lambda l: first.sale_line_id in l.sale_line_ids)
+        self.assertTrue(own)
+        self.assertAlmostEqual(sum(own.mapped("price_subtotal")), 1000.0, places=2)
+        self.assertEqual(first.cs_bill_state, "billed")
+        self.assertEqual(
+            first.cs_billed_on,
+            "Sales order %s · %s" % (so.name, invoice.name))
+        self.assertEqual(second.cs_bill_state, "not_billed")
+        self.assertEqual(
+            second.cs_billed_on,
+            "Sales order %s · not invoiced" % so.name)
+        self.assertAlmostEqual(job.cs_billed_to_date, 1000.0, places=2)
+        self.assertAlmostEqual(job.cs_billed_remaining, 14000.0, places=2)
+        wiz = self._wizard(job, percent=10)
+        self.assertNotIn(first, wiz.line_ids.change_order_id)
+        self.assertNotIn(second, wiz.line_ids.change_order_id)
+        wiz.unlink()
+
+        job2 = self._job("PB Partial SO", 0.0, 0.0)
+        part = self._co(job2, 4000.0, "Part of the line")
+        part.action_bill_via_sale()
+        so2 = part.sale_order_id
+        so2.action_confirm()
+        partial_inv = so2._create_invoices()
+        partial_inv.invoice_line_ids.filtered(
+            lambda l: part.sale_line_id in l.sale_line_ids).write(
+                {"price_unit": 1000.0})
+        partial_inv.action_post()
+        self.assertEqual(part.cs_bill_state, "not_billed")
+        self.assertEqual(
+            part.cs_billed_on,
+            "%s of %s on Sales order %s · %s" % (
+                cur.format(1000.0), cur.format(4000.0),
+                so2.name, partial_inv.name))
+        self.assertAlmostEqual(job2.cs_billed_to_date, 1000.0, places=2)
+        self.assertAlmostEqual(job2.cs_billed_remaining, 3000.0, places=2)
+
     def test_unbilled_credit_is_not_billed(self):
         """A credit is not Billed just because zero is greater than a
         negative approved amount. It is not added into billed to date.

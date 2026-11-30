@@ -124,5 +124,16 @@
         }
         .o_cs_changes { margin-top: 14px; }
         .o_cs_co_where { word-break: break-word; }
+        // Desktop list: "Not billed yet" must fit. Title and Billed on can
+        // truncate; the change number keeps a short minimum so TMPL-CO-003
+        // is not the column that loses characters.
+        .o_cs_billing_cos .o_list_table {
+            td.o_cs_co_num { min-width: 8.5rem; }
+            td.o_badge_cell {
+                overflow: visible;
+                text-overflow: clip;
+                .badge { white-space: nowrap; max-width: none; }
+            }
+        }
     }
 }

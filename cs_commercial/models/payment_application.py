@@ -607,9 +607,11 @@ class CsChangeOrder(models.Model):
 
     @api.depends(
         "state", "amount_approved", "sale_order_id", "sale_line_id",
-        "sale_order_id.state", "sale_order_id.invoice_ids.state",
-        "sale_order_id.invoice_ids.is_move_sent",
-        "invoice_ids.state", "invoice_ids.is_move_sent",
+        "sale_order_id.state",
+        "sale_line_id.invoice_lines.price_subtotal",
+        "sale_line_id.invoice_lines.move_id.state",
+        "invoice_ids.state", "invoice_ids.invoice_line_ids.price_subtotal",
+        "invoice_ids.invoice_line_ids.sale_line_ids",
         "cs_claim_line_ids.completed_to_date",
         "cs_claim_line_ids.application_id.state",
         "cs_claim_line_ids.application_id.invoice_id",
@@ -682,26 +684,16 @@ class CsChangeOrder(models.Model):
         return so.browse()
 
     @api.model
-    def _cs_non_claim_invoices(self, co, claim_move_ids):
-        co = co.sudo()
-        invoices = co.invoice_ids
-        so = self._cs_live_sale_order(co)
-        if so:
-            invoices |= so.invoice_ids
-        return invoices.sudo().filtered(
-            lambda m: m.state != "cancel" and m.id not in claim_move_ids)
-
-    @api.model
     def _cs_job_billing(self, project):
         """Display figures for one job. Nothing is written.
 
         Billed to date is the latest approved or invoiced claim's completed
-        to date, plus a change's approved amount only when that change is
-        billed somewhere other than the claim: a posted or sent invoice that
-        is not a claim invoice, or the change was marked billed, paid or
-        closed and has no sales order, invoice or claim. A draft quote is
-        not billed. A claim that already billed the change is not added
-        again. Draft and submitted changes are left out.
+        to date, plus the untaxed amount of this change's own posted invoice
+        lines (its sales-order line, or a non-claim invoice linked on the
+        change). Another line on the same sales order does not count. A
+        draft invoice, even one flagged sent, does not count. A claim that
+        already billed the change is not added again from the sales order.
+        Draft and submitted changes are left out.
         """
         PA = self.env["cs.payment.application"].sudo()
         empty_rows = {}
@@ -753,11 +745,13 @@ class CsChangeOrder(models.Model):
             line = best.get(co.id)
             claim_amt = line.completed_to_date if line else 0.0
             on_claim = not float_is_zero(claim_amt, precision_rounding=rnd)
-            invoices = self._cs_non_claim_invoices(co, claim_move_ids)
-            posted = invoices.filtered(
-                lambda m: m.state == "posted" or m.is_move_sent)
             so = self._cs_live_sale_order(co)
-            has_document = bool(so or invoices or line)
+            invoiced_lines = self._cs_posted_change_lines(co, claim_move_ids)
+            invoiced = cur.round(sum(
+                self._cs_untaxed(inv_line) for inv_line in invoiced_lines))
+            has_document = bool(
+                so or invoiced_lines or line or co.invoice_ids.filtered(
+                    lambda m: m.state != "cancel" and m.id not in claim_move_ids))
             approved = co.amount_approved or 0.0
             if on_claim:
                 # Already inside the claim's completed-to-date. Do not add
@@ -770,10 +764,11 @@ class CsChangeOrder(models.Model):
                     where = "%s of %s on Claim %s" % (
                         cur.format(claim_amt), cur.format(approved),
                         line.application_id.name)
-            elif posted:
-                counted = approved
-                add = counted
-                where = self._cs_outside_where(co, claim_move_ids)
+            elif not float_is_zero(invoiced, precision_rounding=rnd):
+                counted = invoiced
+                add = invoiced
+                where = self._cs_invoice_where(
+                    so, invoiced_lines.move_id, invoiced, approved, cur, rnd)
             elif co.state in ("billed", "paid", "closed") and not has_document:
                 counted = approved
                 add = counted
@@ -820,33 +815,62 @@ class CsChangeOrder(models.Model):
         return " · ".join(bits)
 
     @api.model
-    def _cs_outside_where(self, co, claim_move_ids):
-        """Plain label for a change billed on a sales order or other invoice."""
+    def _cs_posted_change_lines(self, co, claim_move_ids):
+        """Posted invoice lines that bill this change, not the rest of the order.
+
+        A draft invoice flagged sent is not invoiced. Odoo 19 sets that flag
+        while preparing a send, including on a draft, so only a posted move
+        counts.
+        """
         co = co.sudo()
-        so = co.sale_order_id or co.sale_line_id.order_id
-        invoices = co.invoice_ids
-        if so:
-            invoices |= so.invoice_ids
-        invoices = invoices.sudo().filtered(
-            lambda m: m.state != "cancel" and m.id not in claim_move_ids)
+        lines = self.env["account.move.line"].sudo()
+        sale_line = co.sale_line_id
+        if sale_line:
+            lines |= sale_line.invoice_lines
+        for move in co.invoice_ids:
+            if move.state != "posted" or move.id in claim_move_ids:
+                continue
+            product_lines = move.invoice_line_ids.filtered(
+                lambda l: l.display_type == "product")
+            if sale_line:
+                owned = product_lines.filtered(
+                    lambda l: sale_line in l.sale_line_ids)
+                if owned:
+                    lines |= owned
+                else:
+                    lines |= product_lines.filtered(lambda l: not l.sale_line_ids)
+            else:
+                lines |= product_lines.filtered(lambda l: not l.sale_line_ids)
+        return lines.filtered(
+            lambda l: l.move_id.state == "posted"
+            and l.move_id.id not in claim_move_ids
+            and l.display_type == "product")
+
+    @api.model
+    def _cs_untaxed(self, line):
+        """Untaxed line amount. A refund counts against the change."""
+        amount = line.price_subtotal
+        if line.move_id.move_type in ("out_refund", "in_refund"):
+            amount = -amount
+        return amount
+
+    @api.model
+    def _cs_invoice_where(self, so, moves, amount, approved, cur, rounding):
+        """Sales order and invoice numbers, or the partial 'X of Y' form."""
         bits = []
-        if so and so.state != "cancel" and so.name and so.name != "/":
+        if so and so.name and so.name != "/":
             bits.append("Sales order %s" % so.name)
-        posted = []
-        draft = False
-        for inv in invoices:
-            if inv.state == "posted" or inv.is_move_sent:
-                if inv.name and inv.name != "/":
-                    posted.append(inv.name)
-            elif inv.state == "draft":
-                draft = True
-        if posted:
-            bits.append(", ".join(dict.fromkeys(posted)))
-        elif draft and not bits:
-            bits.append("Draft invoice")
-        if not bits:
-            return "Marked billed"
-        return " · ".join(bits)
+        names = []
+        for move in moves.sorted(lambda m: (m.name or "", m.id)):
+            if move.name and move.name != "/":
+                names.append(move.name)
+        if names:
+            bits.append(", ".join(dict.fromkeys(names)))
+        place = " · ".join(bits) if bits else "Invoice"
+        if self._cs_covers(amount, approved, rounding):
+            return place
+        return "%s of %s on %s" % (
+            cur.format(amount), cur.format(approved), place)
 
 
 class CsPaymentApplicationLine(models.Model):
