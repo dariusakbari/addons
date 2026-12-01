@@ -33,19 +33,6 @@ class ResPartner(models.Model):
         text = re.sub(r'\s+', ' ', str(value).strip()).casefold()
         return text or False
 
-    @api.model_create_multi
-    def create(self, vals_list):
-        for vals in vals_list:
-            if 'dt_edi_store_number' in vals:
-                vals['dt_edi_store_number'] = self._normalize_edi_store_number(vals.get('dt_edi_store_number'))
-        return super().create(vals_list)
-
-    def write(self, vals):
-        if 'dt_edi_store_number' in vals:
-            vals = dict(vals)
-            vals['dt_edi_store_number'] = self._normalize_edi_store_number(vals.get('dt_edi_store_number'))
-        return super().write(vals)
-
     @api.constrains('dt_edi_store_number', 'parent_id')
     def _check_dt_edi_store_number(self):
         for partner in self.filtered(lambda item: item._normalize_edi_store_number(item.dt_edi_store_number)):

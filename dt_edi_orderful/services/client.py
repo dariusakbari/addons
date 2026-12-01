@@ -72,27 +72,26 @@ def is_pre_connect_failure(exc):
     return False
 
 
-def orderful_base_url_rejection(url, allow_custom=False):
-    """Return an error string when ``url`` is not an allowed Orderful base URL.
+def orderful_base_url_is_rejected(url, allow_custom=False):
+    """Return whether ``url`` is not an allowed Orderful base URL.
 
     ``urllib.parse`` decides the host. A userinfo trick such as
     ``https://evil.com@api.orderful.com`` and a backslash trick such as
     ``https://evil.com\\@api.orderful.com`` are rejected even when the parsed
     host looks like orderful.com. ``allow_custom`` skips the check.
+
+    This does not translate. Callers pass the result through ``env._``.
     """
     if allow_custom:
-        return None
+        return False
     raw = (url or '').strip()
     if not raw or '\\' in raw or any(char in raw for char in ('\x00', ' ', '\t', '\r', '\n')):
-        return _(
-            "The Orderful base URL must be https on an orderful.com host, "
-            "with no user name and no backslash."
-        )
+        return True
     parsed = parse.urlparse(raw)
     host = (parsed.hostname or '').lower()
     netloc = parsed.netloc or ''
     allowed = host == 'orderful.com' or host.endswith('.orderful.com')
-    if (
+    return bool(
         parsed.scheme != 'https'
         or parsed.username
         or parsed.password
@@ -101,13 +100,16 @@ def orderful_base_url_rejection(url, allow_custom=False):
         or '..' in host
         or host.startswith('.')
         or host.endswith('.')
-    ):
-        return _(
-            "The Orderful base URL must be https on an orderful.com host, "
-            "with no user name and no backslash. "
-            "Set the system parameter dt_edi_orderful.allow_custom_base_url to use another host."
-        )
-    return None
+    )
+
+
+def base_url_error_message(env):
+    """Translated base-URL error. ``env._`` keeps a language, unlike a bare ``_()``."""
+    return env._(
+        "The Orderful base URL must be https on an orderful.com host, "
+        "with no user name and no backslash. "
+        "Set the system parameter dt_edi_orderful.allow_custom_base_url to use another host."
+    )
 
 
 class OrderfulClient:
@@ -182,8 +184,10 @@ class OrderfulClient:
         if body is not None:
             headers['Content-Type'] = 'application/json'
             payload = json.dumps(body)
+        posted = False
         try:
             status, raw = self._http_request(method.upper(), url, headers, payload)
+            posted = True
         except _NETWORK_ERRORS as exc:
             if isinstance(exc, error.HTTPError):
                 raise
@@ -198,7 +202,26 @@ class OrderfulClient:
             if method.upper() != 'GET' and not is_pre_connect_failure(exc):
                 raise OrderfulUncertain(message) from exc
             raise UserError(message) from exc
-        parsed = self._parse(raw)
+        except Exception as exc:
+            # UnicodeDecodeError, RuntimeError, ValueError and anything else
+            # raised once the POST has started are uncertain.
+            if method.upper() != 'GET':
+                raise OrderfulUncertain(_(
+                    "The Orderful response could not be read (%(kind)s): %(detail)s",
+                    kind=type(exc).__name__,
+                    detail=exc,
+                )) from exc
+            raise
+        try:
+            parsed = self._parse(raw)
+        except Exception as exc:
+            if method.upper() != 'GET' and posted:
+                raise OrderfulUncertain(_(
+                    "The Orderful response could not be read (%(kind)s): %(detail)s",
+                    kind=type(exc).__name__,
+                    detail=exc,
+                )) from exc
+            raise
         if status < 200 or status >= 300:
             detail = raw[:500] if raw else ''
             if settings['api_key']:
@@ -218,12 +241,11 @@ class OrderfulClient:
 
     def _validate_base_url(self, url):
         """Require https on an orderful.com host unless the override parameter is set."""
-        rejection = orderful_base_url_rejection(
+        if orderful_base_url_is_rejected(
             url,
             allow_custom=self._bool_param('dt_edi_orderful.allow_custom_base_url', False),
-        )
-        if rejection:
-            raise UserError(rejection)
+        ):
+            raise UserError(base_url_error_message(self.env))
 
     def _http_request(self, method, url, headers, body):
         """Open the network connection. Replace this method in tests. Do not call it from anywhere else."""
@@ -231,10 +253,16 @@ class OrderfulClient:
         req = request.Request(url, data=data, headers=headers, method=method)
         try:
             with request.urlopen(req, timeout=_TIMEOUT) as response:
-                return response.status, response.read().decode()
+                return response.status, self._decode_body(response.read())
         except error.HTTPError as exc:
-            raw = exc.read().decode(errors='replace')
-            return exc.code, raw
+            return exc.code, self._decode_body(exc.read())
+
+    @staticmethod
+    def _decode_body(raw):
+        """Decode a response without raising on a byte that is not UTF-8."""
+        if isinstance(raw, str):
+            return raw
+        return (raw or b'').decode(errors='replace')
 
     @staticmethod
     def _parse(raw):

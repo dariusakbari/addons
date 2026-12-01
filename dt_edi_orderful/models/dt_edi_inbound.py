@@ -31,14 +31,11 @@ _KNOWN_DOCUMENT_TYPES = {'850', '855', '856', '810'}
 class DtEdiMessageInbound(models.Model):
     _inherit = 'dt.edi.message'
 
-    def _ingest_inbound_transaction(self, transaction, client):
-        """Store the raw transaction, commit it, then tell Orderful it was retrieved.
+    def _ingest_on_this_cursor(self, transaction, client):
+        """Store and map on this cursor, then confirm retrieval.
 
-        Mapping runs after the raw row exists and before the commit. A mapping
-        failure keeps the row in error. The commit happens before the approve
-        call, so a later rollback cannot leave Orderful told "retrieved" with
-        nothing stored. Each caller should invoke this once per polled item
-        inside its own try, so one bad item does not abort the batch.
+        ``_publish_ingest_cursor`` commits this cursor only when it is a real
+        cursor. The test cursor is left uncommitted.
         """
         try:
             with self.env.cr.savepoint():
@@ -49,15 +46,45 @@ class DtEdiMessageInbound(models.Model):
         if not message:
             return message
         # The row is durable before Orderful is asked to drop the delivery.
-        self._commit_durable()
+        # On a cursor that is allowed to commit (a registry cursor owned by
+        # this ingest), commit only that cursor. The caller's transaction is
+        # not this cursor when the public fetch action delegated here.
+        self._publish_ingest_cursor()
         try:
             message._confirm_retrieval(transaction, client)
         except Exception as err:
             _logger.exception("Orderful retrieval confirmation failed for %s", message.id)
             message.delivery_state = 'failed'
             message.message_post(body=escape(str(err)))
-        self._commit_durable()
+        self._publish_ingest_cursor()
         return message
+
+    def _ingest_inbound_transaction(self, transaction, client):
+        """Store one polled item without committing the caller's transaction.
+
+        A test cursor keeps the row in the caller's transaction so the test can
+        roll it back. A real cursor does the work on a registry cursor and
+        commits only that cursor, before Orderful is told the item was retrieved.
+        """
+        if self.env.context.get('dt_edi_ingest_inline') or self._caller_commit_is_forbidden():
+            return self._ingest_on_this_cursor(transaction, client)
+        return self._ingest_via_registry_cursor(transaction, client)
+
+    def _ingest_via_registry_cursor(self, transaction, client):
+        from odoo.api import Environment
+        registry = self.env.registry
+        cr = registry.cursor()
+        try:
+            cr.execute("SET lock_timeout = '5s'")
+            env = Environment(cr, self.env.uid, {**self.env.context, 'dt_edi_ingest_inline': True})
+            message = env['dt.edi.message']._ingest_on_this_cursor(transaction, client)
+            message_id = message.id if message else False
+        except Exception:
+            cr.rollback()
+            raise
+        finally:
+            cr.close()
+        return self.browse(message_id) if message_id else self.browse()
 
     def _store_and_map(self, transaction):
         """Store one item, including a sanitized placeholder when the raw value will not fit."""
@@ -468,6 +495,16 @@ class DtEdiMessageInbound(models.Model):
                         "Reference %(number)s is not a valid segment.",
                         number=index,
                     ))
+        dates = transaction_set.get('dateTimeReference')
+        if dates:
+            if not isinstance(dates, list):
+                raise EdiMappingError(_("The date segment (DTM) is not a list."))
+            for index, item in enumerate(dates, start=1):
+                if not isinstance(item, dict):
+                    raise EdiMappingError(_(
+                        "Date %(number)s is not a valid segment.",
+                        number=index,
+                    ))
 
     def _peek_po_number(self):
         try:
@@ -526,8 +563,10 @@ def _storage_id(transaction):
         raw = transaction.get('id')
         if raw is not None and not isinstance(raw, (dict, list)):
             text = str(raw).strip()
-            if text and '\x00' not in text:
-                return text[:128]
+            if text and '\x00' not in text and len(text) <= 256:
+                return text
+            if text:
+                return 'id-' + hashlib.sha256(text.encode()).hexdigest()
     digest = hashlib.sha256(_sanitize_text(_raw_preview(transaction)).encode()).hexdigest()[:24]
     return 'unreadable-' + digest
 

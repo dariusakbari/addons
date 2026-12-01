@@ -3,7 +3,10 @@ from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, UserError
 from odoo.tools.misc import str2bool
 
-from odoo.addons.dt_edi_orderful.services.client import orderful_base_url_rejection
+from odoo.addons.dt_edi_orderful.services.client import (
+    base_url_error_message,
+    orderful_base_url_is_rejected,
+)
 
 
 class ResConfigSettings(models.TransientModel):
@@ -81,10 +84,10 @@ class ResConfigSettings(models.TransientModel):
         allow_raw = self.env['ir.config_parameter'].sudo().get_param('dt_edi_orderful.allow_custom_base_url')
         allow_custom = str2bool(allow_raw) if allow_raw not in (False, None, '') else False
         for settings in self:
-            if settings.orderful_base_url:
-                rejection = orderful_base_url_rejection(settings.orderful_base_url, allow_custom=allow_custom)
-                if rejection:
-                    raise UserError(rejection)
+            if settings.orderful_base_url and orderful_base_url_is_rejected(
+                settings.orderful_base_url, allow_custom=allow_custom,
+            ):
+                raise UserError(base_url_error_message(self.env))
         super().set_values()
         icp = self.env['ir.config_parameter'].sudo()
         icp.set_param('dt_edi_orderful.test_mode', 'True' if self.orderful_test_mode else 'False')

@@ -572,7 +572,7 @@ class DtEdiPartner(models.Model):
             if glns:
                 return (self.ship_to_id_qualifier, glns[0])
         if self.ship_to_match == 'store_number' and partner.dt_edi_store_number:
-            return (self.ship_to_id_qualifier, partner.dt_edi_store_number.strip())
+            return (self.ship_to_id_qualifier, partner.dt_edi_store_number)
         if self.ship_to_match == 'partner_ref' and partner.ref:
             return (self.ship_to_id_qualifier, partner.ref.strip())
         return None

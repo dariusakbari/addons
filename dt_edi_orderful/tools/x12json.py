@@ -291,7 +291,12 @@ def reference_map(transaction_set):
 
 def date_map(transaction_set):
     found = {}
-    for item in as_list(transaction_set.get('dateTimeReference')):
+    items = transaction_set.get('dateTimeReference')
+    if not isinstance(items, list):
+        return found
+    for item in items:
+        if not isinstance(item, dict):
+            continue
         qualifier = str(item.get('dateTimeQualifier') or '')
         if qualifier and qualifier not in found:
             found[qualifier] = item.get('date') or ''

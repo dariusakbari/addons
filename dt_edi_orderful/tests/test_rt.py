@@ -101,7 +101,7 @@ class TestLiveSendReview(OrderfulCase):
         stored = self.env['dt.edi.message'].search([('po_number', '=', 'NW-PO-BATCH-BAD')])
         self.assertTrue(stored)
         self.assertNotIn('\x00', stored.payload or '')
-        self.assertTrue(stored.orderful_transaction_id.startswith('unreadable-'))
+        self.assertTrue(stored.orderful_transaction_id.startswith('id-'))
 
     def test_stored_row_is_visible_before_approve_and_survives_rollback(self):
         registry = self.env.registry
@@ -238,7 +238,7 @@ class TestLiveSendReview(OrderfulCase):
                 rows = other.fetchall()
             self.assertEqual(rows, [
                 ('EDI/BATCH-A', 'sent', 'txn-batch-a'),
-                ('EDI/BATCH-B', 'error', ''),
+                ('EDI/BATCH-B', 'unknown', ''),
             ])
         finally:
             self._delete_committed_batch(registry)
@@ -246,7 +246,7 @@ class TestLiveSendReview(OrderfulCase):
 
     def test_unknown_can_be_resolved_without_another_post(self):
         message = self._ready_855('NW-PO-RESOLVE')
-        message.write({'state': 'unknown', 'error_text': 'timed out'})
+        message._write_unlocked({'state': 'unknown', 'error_text': 'timed out'})
         message.orderful_transaction_id = 'manual-42'
         calls = []
         with self._http(self._record(calls)):
@@ -257,7 +257,8 @@ class TestLiveSendReview(OrderfulCase):
         self.assertTrue(any('marked as sent' in (note.body or '') for note in message.message_ids))
 
         other = self._ready_855('NW-PO-RESOLVE-2')
-        other.write({'state': 'unknown'})
+        other.orderful_transaction_id = 'manual-43'
+        other._write_unlocked({'state': 'unknown'})
         with self._http(self._record(calls)):
             other.action_resolve_not_sent()
         self.assertFalse(calls)
@@ -276,7 +277,7 @@ class TestLiveSendReview(OrderfulCase):
 
     def test_force_resend_context_does_not_unlock_a_write(self):
         message = self._ready_855('NW-PO-LOCK')
-        message.write({'state': 'sent', 'orderful_transaction_id': 'txn-lock'})
+        message._write_unlocked({'state': 'sent', 'orderful_transaction_id': 'txn-lock'})
         with self.assertRaises(UserError):
             message.with_user(self.edi_user).with_context(dt_edi_force_resend=True).write({
                 'state': 'ready',
@@ -332,6 +333,11 @@ class TestLiveSendReview(OrderfulCase):
                 'type': 'delivery',
                 'dt_edi_store_number': 'AB  12',
             })
+        stored = self.env['res.partner'].search([
+            ('parent_id', '=', self.customer.id),
+            ('name', '=', 'Folded store'),
+        ])
+        self.assertEqual(stored.dt_edi_store_number, 'Ab 12')
         matched, ambiguous = self.trading._match_ship_to({
             'entity': 'ST',
             'qualifier': '92',
@@ -378,6 +384,175 @@ class TestLiveSendReview(OrderfulCase):
         self.assertFalse(message.error_text)
         self.assertTrue(any('stays Ready' in (note.body or '') for note in message.message_ids))
 
+    def test_force_resend_does_not_unlock_when_the_post_is_refused(self):
+        message = self._ready_855('NW-PO-FORCE-TEST')
+        message._write_unlocked({'state': 'sent', 'orderful_transaction_id': 'txn-keep'})
+        self.env['ir.config_parameter'].sudo().set_param('dt_edi_orderful.test_mode', 'True')
+        with self.assertRaises(UserError) as caught:
+            message.with_user(self.edi_user).action_force_resend()
+        self.assertIn('Test mode', str(caught.exception))
+        self.assertEqual(message.state, 'sent')
+        self.assertEqual(message.orderful_transaction_id, 'txn-keep')
+
+        self.env['ir.config_parameter'].sudo().set_param('dt_edi_orderful.test_mode', 'False')
+        self.trading.enable_855 = False
+        with self.assertRaises(UserError):
+            message.action_force_resend()
+        self.assertEqual(message.state, 'sent')
+        self.trading.enable_855 = True
+
+        message._write_unlocked({'payload': False})
+        with self.assertRaises(UserError):
+            message.action_force_resend()
+        self.assertEqual(message.state, 'sent')
+        self.assertEqual(message.orderful_transaction_id, 'txn-keep')
+
+        message._write_unlocked({'payload': '{}'})
+        self.env['ir.config_parameter'].sudo().set_param('dt_edi_orderful.sender_id', '')
+        with self.assertRaises(UserError) as caught:
+            message.action_force_resend()
+        self.assertIn('sender', str(caught.exception).lower())
+        self.assertEqual(message.state, 'sent')
+        self.assertEqual(message.orderful_transaction_id, 'txn-keep')
+
+    def test_exception_after_the_post_starts_is_unknown(self):
+        self.env['ir.config_parameter'].sudo().set_param('dt_edi_orderful.test_mode', 'False')
+        for name, exc in (
+            ('decode', UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'bad')),
+            ('runtime', RuntimeError('boom')),
+            ('value', ValueError('bad value')),
+        ):
+            message = self._ready_855('NW-PO-AFTER-%s' % name)
+            with self._http(self._raise(exc)):
+                message.with_context(dt_edi_allow_http=True).action_send()
+            self.assertEqual(message.state, 'unknown', name)
+            calls = []
+            with self._http(self._record(calls)):
+                with self.assertRaises(UserError):
+                    message.action_retry()
+            self.assertFalse(calls, name)
+        self.assertEqual(OrderfulClient._decode_body(b'\xff\xfe'), '\ufffd\ufffd')
+
+    def test_send_does_not_commit_the_caller_transaction(self):
+        registry = self.env.registry
+        cr = registry.cursor()
+        try:
+            cr.execute("SET lock_timeout = '5s'")
+            env = api.Environment(cr, api.SUPERUSER_ID, {'dt_edi_allow_http': True})
+            partner = env['res.partner'].create({'name': 'Durable Buyer', 'is_company': True})
+            trading = env['dt.edi.partner'].create({
+                'partner_id': partner.id,
+                'orderful_isa_id': 'DURABLE-BUYER',
+                'enable_855': True,
+            })
+            message = env['dt.edi.message'].create({
+                'name': 'EDI/DURABLE-SEND',
+                'direction': 'out',
+                'document_type': '855',
+                'state': 'ready',
+                'partner_id': partner.id,
+                'trading_partner_id': trading.id,
+                'payload': json.dumps({'marker': 'DURABLE'}),
+            })
+            message_id = message.id
+            cr.commit()
+        finally:
+            cr.close()
+
+        extra_id = False
+        cr = registry.cursor()
+        try:
+            cr.execute("SET lock_timeout = '5s'")
+            env = api.Environment(cr, api.SUPERUSER_ID, {'dt_edi_allow_http': True})
+            extra = env['res.partner'].create({'name': 'Must Not Be Committed'})
+            extra_id = extra.id
+            original_params = OrderfulClient.params
+
+            def params(self):
+                values = dict(original_params(self))
+                values['test_mode'] = False
+                values['sender_id'] = 'MAPLECASE'
+                values['api_key'] = 'test-key'
+                return values
+
+            def http(self, method, url, headers, body):
+                return 201, json.dumps({'id': 'txn-durable-send'})
+
+            with self._http(http), patch.object(OrderfulClient, 'params', params):
+                env['dt.edi.message'].browse(message_id).action_send()
+            cr.rollback()
+            with registry.cursor() as other:
+                other.execute(
+                    "SELECT state, COALESCE(orderful_transaction_id, '') FROM dt_edi_message WHERE id = %s",
+                    [message_id],
+                )
+                self.assertEqual(other.fetchone(), ('sent', 'txn-durable-send'))
+                other.execute("SELECT id FROM res_partner WHERE id = %s", [extra_id])
+                self.assertFalse(other.fetchone())
+        finally:
+            cr.close()
+            self._delete_committed_messages_by_name(registry, ['EDI/DURABLE-SEND'])
+
+    def test_orderful_ids_are_checked_and_state_cannot_be_bypassed(self):
+        message = self._ready_855('NW-PO-ID')
+        message._write_unlocked({'state': 'unknown'})
+        for bad in ('', '   ', '<b>x</b>', 'has space', 'x' * 65, 'bad/id'):
+            with self.assertRaises(UserError):
+                message.write({'orderful_transaction_id': bad})
+            self.assertEqual(message.state, 'unknown')
+        message.orderful_transaction_id = 'manual-ok'
+        message.action_resolve_sent()
+        self.assertEqual(message.state, 'sent')
+        with self.assertRaises(UserError):
+            message.write({'state': 'unknown'})
+        with self.assertRaises(UserError):
+            message.write({'orderful_transaction_id': 'manual-other'})
+        self.assertEqual(message.state, 'sent')
+        self.assertEqual(message.orderful_transaction_id, 'manual-ok')
+
+        other = self._ready_855('NW-PO-ID-2')
+        other._write_unlocked({'state': 'unknown'})
+        with self.assertRaises(UserError) as caught:
+            other.write({'orderful_transaction_id': 'manual-ok'})
+        self.assertIn('already stored', str(caught.exception))
+        self.assertEqual(other.state, 'unknown')
+        self.assertFalse(other.orderful_transaction_id)
+
+        third = self._ready_855('NW-PO-ID-3')
+        third._write_unlocked({'state': 'unknown', 'orderful_transaction_id': 'manual-old'})
+        third.action_resolve_not_sent()
+        self.assertTrue(any('manual-old' in (note.body or '') for note in third.message_ids))
+        sent = self._ready_855('NW-PO-ID-4')
+        sent._write_unlocked({'state': 'sent', 'orderful_transaction_id': 'manual-force'})
+        self.env['ir.config_parameter'].sudo().set_param('dt_edi_orderful.test_mode', 'False')
+
+        def http(self, method, url, headers, body):
+            return 201, json.dumps({'id': 'txn-after-force'})
+
+        with self._http(http):
+            sent.with_context(dt_edi_allow_http=True).action_force_resend()
+        self.assertTrue(any('manual-force' in (note.body or '') for note in sent.message_ids))
+        self.assertEqual(sent.orderful_transaction_id, 'txn-after-force')
+
+    def test_long_storage_ids_keep_the_whole_value(self):
+        from odoo.addons.dt_edi_orderful.models.dt_edi_inbound import _storage_id
+        shared = 'A' * 256
+        first = _storage_id({'id': shared + '1'})
+        second = _storage_id({'id': shared + '2'})
+        self.assertNotEqual(first, second)
+        self.assertNotEqual(first, shared)
+        self.assertTrue(first.startswith('id-'))
+        self.assertEqual(_storage_id({'id': 'short-id'}), 'short-id')
+
+    def test_a_date_segment_must_be_a_list_of_segments(self):
+        payload = self._clone_850('dtm-1', 'NW-PO-DTM')
+        payload['message']['transactionSets'][0]['dateTimeReference'] = '002*20260312'
+        message = self._received(payload, 'dtm-1')
+        message._process_850()
+        self.assertEqual(message.state, 'error')
+        self.assertIn('date segment', message.error_text.lower())
+        self.assertNotIn("'str'", message.error_text)
+
     def _ready_855(self, po_number):
         order = self._draft_order(po_number)
         order.action_confirm()
@@ -413,6 +588,21 @@ class TestLiveSendReview(OrderfulCase):
             calls.append(method)
             return status, response
         return http
+
+    def _delete_committed_messages_by_name(self, registry, names):
+        cr = registry.cursor()
+        try:
+            cr.execute("SET lock_timeout = '5s'")
+            env = api.Environment(cr, api.SUPERUSER_ID, {})
+            messages = env['dt.edi.message'].search([('name', 'in', names)])
+            partners = messages.partner_id
+            tradings = messages.trading_partner_id
+            messages.unlink()
+            tradings.unlink()
+            partners.unlink()
+            cr.commit()
+        finally:
+            cr.close()
 
     def _delete_committed_messages(self, registry, orderful_ids):
         cr = registry.cursor()
