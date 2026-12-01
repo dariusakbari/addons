@@ -11,8 +11,8 @@ from odoo.addons.dt_edi_orderful.services.client import OrderfulClient
 from odoo.addons.dt_edi_orderful.tools.errors import EdiMappingError
 from odoo.addons.dt_edi_orderful.tools.x12json import (
     date_map,
+    describe_document,
     description_from_pid,
-    document_code,
     first_dict,
     parse_x12_date,
     product_id_pairs,
@@ -20,6 +20,8 @@ from odoo.addons.dt_edi_orderful.tools.x12json import (
     reference_map,
     transaction_sets,
 )
+
+_KNOWN_DOCUMENT_TYPES = {'850', '855', '856', '810'}
 
 class DtEdiMessageInbound(models.Model):
     _inherit = 'dt.edi.message'
@@ -31,7 +33,7 @@ class DtEdiMessageInbound(models.Model):
             if existing:
                 existing._confirm_retrieval(transaction, client)
                 return existing
-        code = document_code(transaction, transaction_sets(transaction)[:1] and transaction_sets(transaction)[0])
+        code, source_type = describe_document(transaction)
         sender = ''
         if isinstance(transaction.get('sender'), dict):
             sender = str(transaction['sender'].get('isaId') or '').strip()
@@ -46,7 +48,8 @@ class DtEdiMessageInbound(models.Model):
         delivery_id = delivery_href.rstrip('/').split('/')[-1] if '/deliver' in delivery_href else ''
         message = self.sudo().create({
             'direction': 'in',
-            'document_type': code if code in ('850', '855', '856', '810') else '850',
+            'document_type': code if code in _KNOWN_DOCUMENT_TYPES else 'other',
+            'source_document_type': source_type or code or False,
             'state': 'received',
             'partner_id': trading.partner_id.id if trading else False,
             'trading_partner_id': trading.id if trading else False,
@@ -57,9 +60,13 @@ class DtEdiMessageInbound(models.Model):
             'delivery_state': 'pending',
         })
         if code != '850':
+            if source_type or code:
+                label = source_type or code
+            else:
+                label = _("the payload is not an Orderful X12 transaction")
             message._set_error(_(
-                "Only 850 purchase orders are imported. This transaction is %(code)s.",
-                code=code or _("an unknown document"),
+                "Unsupported type %(label)s. Only inbound 850 purchase orders are imported.",
+                label=label,
             ))
         elif not trading:
             message._set_error(_(
@@ -203,17 +210,31 @@ class DtEdiMessageInbound(models.Model):
                 line_errors.append(_("Line %s: the quantity is not a number.") % index)
             if quantity <= 0:
                 line_errors.append(_("Line %s: the quantity must be greater than zero.") % index)
+            elif not trading.allow_fractional_cases and float_compare(quantity, round(quantity), precision_digits=4):
+                line_errors.append(_(
+                    "Line %(line)s: quantity %(qty)s is not a whole number of cases.",
+                    line=index,
+                    qty=quantity,
+                ))
             try:
                 price = float(baseline.get('unitPrice'))
             except (TypeError, ValueError):
                 price = 0.0
                 line_errors.append(_("Line %s: the unit price is not a number.") % index)
             pairs = product_id_pairs(baseline)
-            product, match_errors = trading._find_product(pairs)
+            product, case_uom, match_errors = trading._find_product(pairs)
             for match_error in match_errors:
                 line_errors.append(_("Line %(line)s: %(error)s", line=index, error=match_error))
-            if product and not any('unit price' in err for err in line_errors):
-                expected = trading._expected_case_price(product, quantity, po_date or fields.Date.context_today(self))
+            if product and not case_uom:
+                line_errors.append(_(
+                    "Line %(line)s: %(product)s has no case unit. Add a packaging unit on the product, or set the case on the buyer article.",
+                    line=index,
+                    product=product.display_name,
+                ))
+            if product and case_uom and not any('unit price' in err for err in line_errors):
+                expected = trading._expected_case_price(
+                    product, quantity, po_date or fields.Date.context_today(self), case_uom,
+                )
                 if not trading._prices_match(expected, price, currency):
                     line_errors.append(_(
                         "Line %(line)s: PO case price %(po_price)s does not match the Odoo price %(odoo_price)s "
@@ -229,6 +250,7 @@ class DtEdiMessageInbound(models.Model):
                 continue
             specs.append({
                 'product': product,
+                'uom': case_uom,
                 'qty': quantity,
                 'price': price,
                 'line_number': str(baseline.get('assignedIdentification') or index),
@@ -256,7 +278,7 @@ class DtEdiMessageInbound(models.Model):
                 (0, 0, {
                     'product_id': spec['product'].id,
                     'product_uom_qty': spec['qty'],
-                    'product_uom_id': trading.case_uom_id.id,
+                    'product_uom_id': spec['uom'].id,
                     'dt_edi_line_number': spec['line_number'],
                 })
                 for spec in specs
@@ -300,8 +322,8 @@ class DtEdiMessageInbound(models.Model):
         )
 
     def _align_case_lines(self, order, specs, trading, currency):
-        case = trading.case_uom_id
         for line, spec in zip(order.order_line, specs):
+            case = spec['uom']
             if line.product_uom_id != case:
                 line.product_uom_id = case
             if float_compare(line.product_uom_qty, spec['qty'], precision_rounding=case.rounding):

@@ -1,4 +1,7 @@
 # License OPL-1. See the module manifest license key.
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
 from odoo import _, api, fields, models
 from odoo.exceptions import ValidationError
 
@@ -88,16 +91,29 @@ class DtEdiPartner(models.Model):
     )
     case_uom_id = fields.Many2one(
         'uom.uom',
-        string="Case unit",
-        required=True,
-        help="The Odoo unit that represents one case for this customer. "
-             "Its barcode on each product is the case GTIN-14.",
+        string="Fallback case unit",
+        help="Used only when a product has no packaging unit and its buyer article does not name a case. "
+             "The case that is sold is the product's own packaging unit (the one whose barcode is the case GTIN-14).",
     )
     case_uom_x12 = fields.Char(
         string="Case unit code",
         default='CA',
         required=True,
-        help="X12 unit code for a case. Some guides use CS instead of CA.",
+        help="X12 unit code for a case. Some guides use CS instead of CA. The quantity is still that product's own case size.",
+    )
+    allow_fractional_cases = fields.Boolean(
+        string="Allow fractional cases",
+        help="When off, an 850 quantity that is not a whole number of cases is a line error and the order is not created.",
+    )
+    price_decimal_places = fields.Integer(
+        string="Price decimals",
+        default=2,
+        help="Decimal places for unit prices on the 855 and the 810. 16.80 stays 16.80, not 16.8.",
+    )
+    edi_timezone = fields.Char(
+        string="EDI timezone",
+        help="IANA timezone for every EDI date and time, for example America/Toronto. "
+             "Leave empty to use the company contact's timezone, then the user's timezone.",
     )
     price_tolerance = fields.Float(
         string="Price tolerance",
@@ -222,6 +238,23 @@ class DtEdiPartner(models.Model):
                     "Link the trading partner to the customer company, not to a store or contact."
                 ))
 
+    @api.constrains('edi_timezone')
+    def _check_edi_timezone(self):
+        for record in self:
+            name = (record.edi_timezone or '').strip()
+            if not name:
+                continue
+            try:
+                ZoneInfo(name)
+            except ZoneInfoNotFoundError:
+                raise ValidationError(_("EDI timezone %s is not a known IANA timezone.", name)) from None
+
+    @api.constrains('price_decimal_places')
+    def _check_price_decimal_places(self):
+        for record in self:
+            if record.price_decimal_places < 0 or record.price_decimal_places > 6:
+                raise ValidationError(_("Price decimals must be between 0 and 6."))
+
     @api.constrains('product_id_1', 'product_id_2', 'product_id_3')
     def _check_identifier_order(self):
         for record in self:
@@ -269,42 +302,82 @@ class DtEdiPartner(models.Model):
         ], limit=1)
         return code.code or False
 
-    def _case_gtin(self, product):
+    def _buyer_code_for(self, product):
+        return self.env['dt.edi.buyer.code'].search([
+            ('partner_id', '=', self.partner_id.id),
+            ('product_id', '=', product.id),
+        ], limit=1)
+
+    def _case_gtin(self, product, case_uom):
+        if not case_uom:
+            return False
         packaging = self.env['product.uom'].search([
             ('product_id', '=', product.id),
-            ('uom_id', '=', self.case_uom_id.id),
+            ('uom_id', '=', case_uom.id),
         ], limit=1)
         return packaging.barcode or False
 
-    def _product_identifier_value(self, product, method):
+    def _resolve_case_uom(self, product):
+        """The case unit for this product: buyer article, then the product's packaging, then the partner fallback."""
+        self.ensure_one()
+        buyer_code = self._buyer_code_for(product)
+        if buyer_code.case_uom_id:
+            return buyer_code.case_uom_id
+        packagings = product.uom_ids
+        if len(packagings) == 1:
+            return packagings
+        if len(packagings) > 1:
+            barcoded = self.env['product.uom'].search([
+                ('product_id', '=', product.id),
+                ('uom_id', 'in', packagings.ids),
+            ])
+            units = barcoded.uom_id
+            if len(units) == 1:
+                return units
+            return self.env['uom.uom']
+        return self.case_uom_id or self.env['uom.uom']
+
+    def _case_uom_for_sale_line(self, line):
+        """Prefer the case already stored on the sales line."""
+        self.ensure_one()
+        product = line.product_id
+        if line.product_uom_id and line.product_uom_id in product.uom_ids:
+            return line.product_uom_id
+        return self._resolve_case_uom(product)
+
+    def _product_identifier_value(self, product, method, case_uom=None):
         self.ensure_one()
         if method == 'buyer_article':
             return self._buyer_article(product)
         if method == 'gtin14':
-            return self._case_gtin(product)
+            uom = case_uom or self._resolve_case_uom(product)
+            return self._case_gtin(product, uom)
         if method == 'upc':
             return product.barcode or False
         return False
 
-    def _product_id_pairs(self, product):
+    def _product_id_pairs(self, product, case_uom=None):
         """Identifier pairs in the partner's fallback order, skipping blanks."""
+        self.ensure_one()
+        uom = case_uom or self._resolve_case_uom(product)
         pairs = []
         for method in self._identifier_methods():
-            value = self._product_identifier_value(product, method)
+            value = self._product_identifier_value(product, method, uom)
             if value:
                 pairs.append((self._qualifier_for(method), value))
         return pairs
 
     def _find_product(self, pairs):
-        """Match one purchase-order line. Return ``(product, errors)``.
+        """Match one purchase-order line. Return ``(product, case_uom, errors)``.
 
-        The configured order is the priority. The first method that is present
-        on the line and matches a product wins. A qualifier that is not in the
-        partner's list is ignored.
+        The configured order is the priority. A case GTIN selects the unit of
+        measure that carries that barcode. An article number uses the case on
+        the buyer-code record when one is set, otherwise the product's own case.
         """
         self.ensure_one()
         errors = []
         tried = []
+        empty_uom = self.env['uom.uom']
         for method in self._identifier_methods():
             qualifier = self._qualifier_for(method)
             values = [value for pair_qualifier, value in pairs if pair_qualifier == qualifier]
@@ -312,16 +385,17 @@ class DtEdiPartner(models.Model):
                 continue
             value = values[0]
             tried.append(f"{method} {qualifier}={value}")
-            product, ambiguous = self._lookup_product(method, value)
+            product, matched_uom, ambiguous = self._lookup_product(method, value)
             if ambiguous:
                 errors.append(_(
                     "Product identifier %(qualifier)s %(value)s matches more than one product.",
                     qualifier=qualifier,
                     value=value,
                 ))
-                return self.env['product.product'], errors
+                return self.env['product.product'], empty_uom, errors
             if product:
-                return product, errors
+                case_uom = matched_uom or self._resolve_case_uom(product)
+                return product, case_uom, errors
         if not tried:
             errors.append(_("The line has none of the product identifiers configured for this customer."))
         else:
@@ -329,28 +403,32 @@ class DtEdiPartner(models.Model):
                 "No product matched %(tried)s.",
                 tried=', '.join(tried),
             ))
-        return self.env['product.product'], errors
+        return self.env['product.product'], empty_uom, errors
 
     def _lookup_product(self, method, value):
+        """Return ``(product, case_uom, ambiguous)``. ``case_uom`` is set when the match names one."""
+        empty_uom = self.env['uom.uom']
+        matched_uom = empty_uom
         if method == 'buyer_article':
             codes = self.env['dt.edi.buyer.code'].search([
                 ('partner_id', '=', self.partner_id.id),
                 ('code', '=', value),
             ])
             products = codes.product_id
+            if len(codes) == 1 and codes.case_uom_id:
+                matched_uom = codes.case_uom_id
         elif method == 'gtin14':
-            barcodes = self.env['product.uom'].search([
-                ('barcode', '=', value),
-                ('uom_id', '=', self.case_uom_id.id),
-            ])
+            barcodes = self.env['product.uom'].search([('barcode', '=', value)])
             products = barcodes.product_id
+            if len(barcodes) == 1:
+                matched_uom = barcodes.uom_id
         elif method == 'upc':
             products = self.env['product.product'].search([('barcode', '=', value)])
         else:
             products = self.env['product.product']
         if len(products) > 1:
-            return self.env['product.product'], True
-        return products[:1], False
+            return self.env['product.product'], empty_uom, True
+        return products[:1], matched_uom, False
 
     def _match_ship_to(self, party):
         """Return the child contact for one ship-to party, or an empty recordset.
@@ -382,33 +460,84 @@ class DtEdiPartner(models.Model):
         return matches[:1]
 
     def _partner_glns(self, partner):
-        """GLNs from this module and, when installed, Odoo's global location number."""
-        values = [(partner.dt_edi_gln or '').strip()]
+        """Odoo's GLN when that field is installed, then this module's EDI GLN."""
+        values = []
         if 'global_location_number' in partner._fields:
             values.append((partner.global_location_number or '').strip())
-        return [value for value in values if value]
+        values.append((partner.dt_edi_gln or '').strip())
+        seen = []
+        for value in values:
+            if value and value not in seen:
+                seen.append(value)
+        return seen
 
     def _match_ship_to_extra(self, party):
         """TODO: extend when the implementation guide defines another ship-to rule."""
         self.ensure_one()
         return self.env['res.partner']
 
-    def _expected_case_price(self, product, quantity, on_date):
+    def _expected_case_price(self, product, quantity, on_date, case_uom=None):
         self.ensure_one()
+        case = case_uom or self._resolve_case_uom(product)
+        if not case:
+            return 0.0
         pricelist = self.partner_id.property_product_pricelist
         if pricelist:
             return pricelist._get_product_price(
                 product,
                 quantity or 1.0,
-                uom=self.case_uom_id,
+                uom=case,
                 date=on_date,
                 currency=pricelist.currency_id,
             )
         each = product.uom_id
-        case = self.case_uom_id
         if not each.factor or not case.factor:
             return product.lst_price
         return product.lst_price * (case.factor / each.factor)
+
+    def _edi_tz_name(self):
+        """Partner setting, then the company contact, then the current user."""
+        self.ensure_one()
+        name = (self.edi_timezone or '').strip()
+        if not name and self.company_id.partner_id.tz:
+            name = self.company_id.partner_id.tz
+        if not name and self.env.user.tz:
+            name = self.env.user.tz
+        return name or 'UTC'
+
+    def _edi_zone(self):
+        self.ensure_one()
+        try:
+            return ZoneInfo(self._edi_tz_name())
+        except ZoneInfoNotFoundError:
+            return ZoneInfo('UTC')
+
+    def localize(self, value):
+        """Return a naive local datetime or date. Dates that are not datetimes stay dates."""
+        self.ensure_one()
+        if not value:
+            return value
+        if isinstance(value, str):
+            value = fields.Datetime.to_datetime(value)
+        if isinstance(value, datetime):
+            if value.tzinfo is None:
+                value = value.replace(tzinfo=timezone.utc)
+            return value.astimezone(self._edi_zone()).replace(tzinfo=None)
+        return value
+
+    def edi_date(self, value):
+        local = self.localize(value)
+        if isinstance(local, datetime):
+            return local.date()
+        return local
+
+    def edi_today(self):
+        self.ensure_one()
+        return self.edi_date(fields.Datetime.now())
+
+    def _price_places(self):
+        self.ensure_one()
+        return self.price_decimal_places or 2
 
     def _prices_match(self, expected, given, currency):
         self.ensure_one()

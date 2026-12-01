@@ -177,8 +177,8 @@ class DtEdiMessageOutbound(models.Model):
                 'transactionSetPurposeCode': '00',
                 'acknowledgmentTypeCode': trading.ack_type_code or 'AC',
                 'purchaseOrderNumber': po_number[:22],
-                'date': x12_date(order.date_order),
-                'date1': x12_date(fields.Date.context_today(order)),
+                'date': x12_date(trading.localize(order.date_order)),
+                'date1': x12_date(trading.edi_today()),
             }],
         }
         if order.dt_edi_department:
@@ -204,23 +204,29 @@ class DtEdiMessageOutbound(models.Model):
         return transaction_set, errors, po_number
 
     def _ack_line(self, trading, order, line, index, errors):
-        pairs = trading._product_id_pairs(line.product_id)
+        case_uom = trading._case_uom_for_sale_line(line)
+        pairs = trading._product_id_pairs(line.product_id, case_uom)
         if not pairs:
             errors.append(_(
                 "%(product)s has no product identifier for this customer.",
                 product=line.product_id.display_name,
             ))
-        quantity, price = self._case_qty_price(line.product_uom_qty, line.price_unit, line.product_uom_id, trading)
+        if not case_uom:
+            errors.append(_(
+                "%(product)s has no case unit.",
+                product=line.product_id.display_name,
+            ))
+        quantity, price = self._case_qty_price(
+            line.product_uom_qty, line.price_unit, line.product_uom_id, case_uom,
+        )
         baseline = {
             'assignedIdentification': line.dt_edi_line_number or str(index),
             'quantity': format_qty(quantity),
             'unitOrBasisForMeasurementCode': trading.case_uom_x12,
-            'unitPrice': format_price(price),
+            'unitPrice': format_price(price, trading._price_places()),
         }
         apply_product_identifiers(baseline, pairs)
-        ack_date = order.dt_edi_requested_ship_date or (
-            order.commitment_date.date() if order.commitment_date else fields.Date.context_today(order)
-        )
+        ack_date = order.dt_edi_requested_ship_date or trading.edi_date(order.commitment_date) or trading.edi_today()
         return {
             'baselineItemData': [baseline],
             'PID_loop': [{
@@ -250,13 +256,13 @@ class DtEdiMessageOutbound(models.Model):
         shipment_id = (picking.name or '')[:30]
         if not shipment_id:
             errors.append(_("The delivery has no name to use as the shipment id."))
-        done = picking.date_done or picking.scheduled_date or fields.Datetime.now()
+        done = trading.localize(picking.date_done or picking.scheduled_date or fields.Datetime.now())
         transaction_set = {
             'beginningSegmentForShipNotice': [{
                 'transactionSetPurposeCode': trading.asn_purpose_code or '00',
                 'shipmentIdentification': shipment_id,
                 'date': x12_date(done),
-                'time': x12_time(done if isinstance(done, datetime) else fields.Datetime.now()),
+                'time': x12_time(done if isinstance(done, datetime) else None),
                 'hierarchicalStructureCode': trading._hierarchy_code(),
             }],
         }
@@ -342,18 +348,19 @@ class DtEdiMessageOutbound(models.Model):
         return segment
 
     def _shipment_items(self, picking, trading):
-        case = trading.case_uom_id
         items = []
         moves = picking.move_ids.filtered(lambda move: move.state == 'done' and move.product_id)
         for move in moves:
+            case = self._move_case_uom(trading, move)
             lines = move.move_line_ids.filtered(lambda line: line.quantity)
             if trading.include_lot_expiry and lines:
                 for move_line in lines:
                     items.append(self._item_from_move_line(move, move_line, case, trading))
             else:
-                quantity = move.product_uom._compute_quantity(move.quantity, case) if move.product_uom else move.quantity
+                quantity, _price = self._case_qty_price(move.quantity, 0.0, move.product_uom, case)
                 items.append({
                     'product': move.product_id,
+                    'case_uom': case,
                     'qty': quantity,
                     'line_number': self._sale_line_number(move),
                     'lot': False,
@@ -362,18 +369,25 @@ class DtEdiMessageOutbound(models.Model):
                 })
         return items
 
+    def _move_case_uom(self, trading, move):
+        line = move.sale_line_id[:1] if 'sale_line_id' in move._fields else self.env['sale.order.line']
+        if line:
+            return trading._case_uom_for_sale_line(line)
+        return trading._resolve_case_uom(move.product_id)
+
     def _item_from_move_line(self, move, move_line, case, trading):
         uom = move_line.product_uom_id or move.product_uom
-        quantity = uom._compute_quantity(move_line.quantity, case) if uom else move_line.quantity
+        quantity, _price = self._case_qty_price(move_line.quantity, 0.0, uom, case)
         pack = move_line.result_package_id
         pack_key = pack.name if pack else (move.picking_id.name or 'SHIPMENT')
         lot = move_line.lot_id
         return {
             'product': move.product_id,
+            'case_uom': case,
             'qty': quantity,
             'line_number': self._sale_line_number(move),
             'lot': lot.name if lot else False,
-            'best_before': self._lot_best_before(lot) if trading.include_lot_expiry else False,
+            'best_before': self._lot_best_before(lot, trading) if trading.include_lot_expiry else False,
             'pack_key': pack_key,
         }
 
@@ -383,19 +397,17 @@ class DtEdiMessageOutbound(models.Model):
             return line.dt_edi_line_number
         return False
 
-    def _lot_best_before(self, lot):
+    def _lot_best_before(self, lot, trading):
         """Read a best-before date without depending on the expiry module."""
         if not lot or 'expiration_date' not in lot._fields:
             return False
         value = lot.expiration_date
         if not value:
             return False
-        if isinstance(value, datetime):
-            return value.date()
-        return value
+        return trading.edi_date(value)
 
     def _item_level(self, trading, item, parent, identifier, errors):
-        pairs = trading._product_id_pairs(item['product'])
+        pairs = trading._product_id_pairs(item['product'], item.get('case_uom'))
         if not pairs:
             errors.append(_(
                 "%(product)s has no product identifier for this customer.",
@@ -476,18 +488,23 @@ class DtEdiMessageOutbound(models.Model):
             errors.append(_("The invoice has no product lines."))
         for index, line in enumerate(lines, start=1):
             sale_line = line.sale_line_ids[:1]
-            pairs = trading._product_id_pairs(line.product_id)
+            case_uom = (
+                trading._case_uom_for_sale_line(sale_line)
+                if sale_line else trading._resolve_case_uom(line.product_id)
+            )
+            pairs = trading._product_id_pairs(line.product_id, case_uom)
             if not pairs:
                 errors.append(_(
                     "%(product)s has no product identifier for this customer.",
                     product=line.product_id.display_name,
                 ))
-            quantity, price = self._case_qty_price(line.quantity, line.price_unit, line.product_uom_id, trading)
+            quantity, price = self._case_qty_price(line.quantity, line.price_unit, line.product_uom_id, case_uom)
+            places = trading._price_places()
             baseline = {
                 'assignedIdentification': (sale_line.dt_edi_line_number if sale_line else '') or str(index),
                 'quantityInvoiced': format_qty(quantity),
                 'unitOrBasisForMeasurementCode': trading.case_uom_x12,
-                'unitPrice': format_price(price),
+                'unitPrice': format_price(price, places),
             }
             apply_product_identifiers(baseline, pairs)
             loops.append({
@@ -502,7 +519,7 @@ class DtEdiMessageOutbound(models.Model):
         transaction_set['IT1_loop'] = loops
         amount = invoice.amount_total if trading.invoice_total_source == 'amount_total' else invoice.amount_untaxed
         if trading.tds_amount_mode == 'decimal':
-            amount_text = format_price(amount)
+            amount_text = format_price(amount, trading._price_places())
         else:
             rounded = invoice.currency_id.round(amount) if invoice.currency_id else amount
             places = invoice.currency_id.decimal_places if invoice.currency_id else 2
@@ -511,7 +528,7 @@ class DtEdiMessageOutbound(models.Model):
         if trading.include_tax and invoice.amount_tax:
             transaction_set['taxInformation'] = [{
                 'taxTypeCode': trading.tax_type_code or 'ST',
-                'monetaryAmount': format_price(invoice.amount_tax),
+                'monetaryAmount': format_price(invoice.amount_tax, trading._price_places()),
             }]
         transaction_set['transactionTotals'] = [{'numberOfLineItems': str(len(loops))}]
         return transaction_set, errors, po_number
@@ -530,12 +547,11 @@ class DtEdiMessageOutbound(models.Model):
             'description': term.name or '',
         }
 
-    def _case_qty_price(self, quantity, price, uom, trading):
-        case = trading.case_uom_id
-        if not uom or uom == case:
+    def _case_qty_price(self, quantity, price, uom, case_uom):
+        if not case_uom or not uom or uom == case_uom:
             return quantity, price
-        case_qty = uom._compute_quantity(quantity, case)
+        case_qty = uom._compute_quantity(quantity, case_uom)
         if not uom.factor:
             return case_qty, price
-        case_price = price * (case.factor / uom.factor)
+        case_price = price * (case_uom.factor / uom.factor)
         return case_qty, case_price

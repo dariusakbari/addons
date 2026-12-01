@@ -3,3 +3,4 @@ from . import test_gtin
 from . import test_inbound_850
 from . import test_outbound
 from . import test_security
+from . import test_regressions

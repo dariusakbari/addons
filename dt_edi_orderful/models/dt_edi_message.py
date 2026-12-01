@@ -31,6 +31,7 @@ class DtEdiMessage(models.Model):
             ('855', '855 PO Acknowledgement'),
             ('856', '856 Advance Ship Notice'),
             ('810', '810 Invoice'),
+            ('other', 'Unsupported'),
         ],
         string="Document",
         required=True,
@@ -63,6 +64,11 @@ class DtEdiMessage(models.Model):
     picking_id = fields.Many2one('stock.picking', string="Delivery", index=True, copy=False)
     invoice_id = fields.Many2one('account.move', string="Invoice", index=True, copy=False)
     po_number = fields.Char(string="PO number", index=True, copy=False)
+    source_document_type = fields.Char(
+        string="Source document type",
+        copy=False,
+        help="The document type Orderful sent, including types this connector does not import.",
+    )
     control_number = fields.Char(string="Control number", copy=False)
     error_text = fields.Text(string="Errors", tracking=True)
     payload = fields.Text(string="Payload")

@@ -11,7 +11,7 @@ Loblaw's implementation guide is not in this module. Every choice that guide is 
 | `dt.edi.partner` | One customer company: Orderful ISA id, enabled documents, identifier order, ship-to rule, 855 / 856 / 810 options |
 | `dt.edi.buyer.code` | Buyer article number for one product and one customer |
 | `dt.edi.message` | Inbound and outbound EDI document, raw JSON, status, Orderful id, chatter |
-| `res.partner.dt_edi_gln` | GLN used when ship-to matching is GLN. If Accounting's GLN field is installed, that value is accepted too |
+| `res.partner.dt_edi_gln` | EDI GLN, labeled so it does not clash with Accounting's GLN. That field is also accepted when it is installed |
 | `res.partner.dt_edi_store_number` | Store number used when ship-to matching is the store number |
 | `sale.order` / `sale.order.line` | Requested dates, department, PO type, raw references, EDI line number |
 | `product.template.dt_edi_gtin_indicator` | Indicator digit used to compute a case GTIN-14 from a UPC-A |
@@ -36,7 +36,9 @@ Dependencies are Community modules only: `sale_management`, `sale_stock`, `stock
    - Enable only the documents the guide allows. 850 starts enabled. 855, 856 and 810 start disabled.
    - Product identifier order defaults to buyer article, then case GTIN-14, then UPC. Qualifiers default to the X12 codes BP, UK and UP. Change them if the guide says otherwise.
    - Ship-to match defaults to store number with qualifier `92`. Put the store number on each delivery contact. GLN and the contact's reference are the other two choices.
-   - Case unit and the X12 case code (`CA` until the guide says `CS` or something else).
+   - The case is the product's own packaging unit (the barcode on that unit is the case GTIN-14). A buyer article can name a different case unit. The trading partner's case unit is only a fallback. The X12 case code stays `CA` until the guide says `CS`.
+   - EDI timezone, for example `America/Toronto`. Empty uses the company contact's timezone, then the user's. Dates and times are not left in UTC.
+   - Fractional case quantities on an 850 are rejected unless **Allow fractional cases** is turned on. Unit prices on the 855 and 810 use **Price decimals** (default 2).
 5. Enter buyer article numbers under EDI → Configuration, or on the product.
 6. The scheduled action **EDI Orderful: fetch inbound 850** is installed inactive. Use **Fetch now** while testing. Activate the schedule only after the bucket and the API key are set.
 
@@ -46,7 +48,7 @@ Automatic sending is a hook (`dt.edi.message._dt_edi_auto_send`) controlled by *
 
 ## Data mapping
 
-Dates are `CCYYMMDD`. Quantities and prices on outbound documents are expressed in the partner's case unit. Inbound quantities must already be in the configured case code, or the order is not created.
+Dates and times are `CCYYMMDD` and `HHMM` in the trading partner's EDI timezone. Quantities and prices are in each product's own case. Inbound quantities must already be in the configured case code, and a fractional case is an error unless the partner allows it.
 
 ### 850 inbound → draft sales order
 
@@ -65,7 +67,7 @@ Fetched from `GET /v3/polling-buckets/{bucketId}`. Each transaction is stored be
 | REF with the department qualifier (default `DP`) | `dt_edi_department` |
 | Other REF pairs | `dt_edi_reference_notes` |
 | N1 `ST` | `partner_shipping_id`, matched by the partner's rule. No match, no order |
-| PO1 quantity and price | case quantity and case price. The price must match the pricelist price in the case unit, within the partner tolerance |
+| PO1 quantity and price | quantity and price in the case unit resolved for that line (GTIN's unit, the buyer article's case, or the product's packaging). The price must match that case size |
 | PO1 product ids | matched in the partner's identifier order |
 | PO1 assigned id | `sale.order.line.dt_edi_line_number` |
 

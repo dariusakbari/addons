@@ -6,9 +6,10 @@ class ResPartner(models.Model):
     _inherit = 'res.partner'
 
     dt_edi_gln = fields.Char(
-        string="GLN",
+        string="EDI GLN",
         index=True,
-        help="Global Location Number used to match a ship-to when the trading partner is set to match on GLN.",
+        help="Global Location Number used to match a ship-to when the trading partner is set to match on GLN. "
+             "Odoo's own GLN is also accepted when that field is installed.",
     )
     dt_edi_store_number = fields.Char(
         string="EDI store number",

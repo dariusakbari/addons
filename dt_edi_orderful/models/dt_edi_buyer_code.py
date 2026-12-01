@@ -30,6 +30,11 @@ class DtEdiBuyerCode(models.Model):
         index=True,
     )
     code = fields.Char(string="Buyer article number", required=True, index=True)
+    case_uom_id = fields.Many2one(
+        'uom.uom',
+        string="Case unit",
+        help="Case size for this buyer article. Leave empty to use the product's packaging unit.",
+    )
     company_id = fields.Many2one(
         'res.company',
         string="Company",

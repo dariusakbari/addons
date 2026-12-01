@@ -34,6 +34,7 @@
                         <group string="Orderful">
                             <field name="orderful_isa_id"/>
                             <field name="orderful_stream"/>
+                            <field name="edi_timezone" placeholder="America/Toronto"/>
                             <field name="company_id" groups="base.group_multi_company"/>
                             <field name="active"/>
                         </group>
@@ -62,6 +63,8 @@
                                 <group string="Cases and price">
                                     <field name="case_uom_id"/>
                                     <field name="case_uom_x12"/>
+                                    <field name="allow_fractional_cases"/>
+                                    <field name="price_decimal_places"/>
                                     <field name="price_tolerance"/>
                                 </group>
                                 <group string="Ship-to">

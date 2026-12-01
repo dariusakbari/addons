@@ -174,11 +174,34 @@ def format_qty(quantity):
     return text or '0'
 
 
-def format_price(amount):
-    text = f'{float(amount):.4f}'.rstrip('0').rstrip('.')
-    if '.' not in text:
-        text = text + '.00'
-    return text
+def format_price(amount, decimal_places=2):
+    """Format a unit price with a fixed number of decimals. 16.8 with 2 places is 16.80."""
+    places = max(0, int(decimal_places))
+    return f'{float(amount):.{places}f}'
+
+
+def describe_document(payload):
+    """Return ``(x12_code, source_label)`` for an Orderful payload.
+
+    ``x12_code`` is the ST01 value when the payload is X12 JSON, otherwise empty.
+    ``source_label`` is the Orderful type name when one was sent.
+    """
+    sets = transaction_sets(payload) if isinstance(payload, dict) else []
+    transaction_set = sets[0] if sets else None
+    raw = ''
+    if isinstance(payload, dict):
+        type_info = payload.get('type')
+        if isinstance(type_info, dict) and type_info.get('name'):
+            raw = str(type_info['name'])
+        elif isinstance(payload.get('transactionType'), str):
+            raw = str(payload['transactionType'])
+    header = first_dict((transaction_set or {}).get('transactionSetHeader')) if transaction_set else {}
+    code = str(header.get('transactionSetIdentifierCode') or '')
+    if not code and raw:
+        prefix = raw.split('_', 1)[0]
+        if prefix.isdigit() and len(prefix) == 3:
+            code = prefix
+    return code, raw
 
 
 def format_implied_decimals(amount, decimal_places):
