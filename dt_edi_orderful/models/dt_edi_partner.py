@@ -460,7 +460,10 @@ class DtEdiPartner(models.Model):
         if self.ship_to_match == 'gln':
             return candidates.filtered(lambda partner: code in self._partner_glns(partner))
         if self.ship_to_match == 'store_number':
-            return candidates.filtered(lambda partner: (partner.dt_edi_store_number or '').strip() == code)
+            wanted = self.env['res.partner']._normalize_edi_store_number(code)
+            return candidates.filtered(
+                lambda partner: partner._normalize_edi_store_number(partner.dt_edi_store_number) == wanted
+            )
         return candidates.filtered(lambda partner: (partner.ref or '').strip() == code)
 
     def _partner_glns(self, partner):

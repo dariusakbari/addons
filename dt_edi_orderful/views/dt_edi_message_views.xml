@@ -4,7 +4,7 @@
         <field name="name">dt.edi.message.list</field>
         <field name="model">dt.edi.message</field>
         <field name="arch" type="xml">
-            <list decoration-danger="state == 'error'" decoration-success="state in ('sent', 'done')">
+            <list decoration-danger="state == 'error'" decoration-warning="state == 'unknown'" decoration-success="state in ('sent', 'done')">
                 <field name="name"/>
                 <field name="direction"/>
                 <field name="document_type"/>
@@ -33,6 +33,14 @@
                     <button name="action_retry" type="object" string="Retry"
                             groups="dt_edi_orderful.group_edi_manager"
                             invisible="state != 'error'"/>
+                    <button name="action_resolve_sent" type="object" string="Resolve: mark as sent"
+                            groups="dt_edi_orderful.group_edi_manager"
+                            confirm="Mark this document as sent without calling Orderful? Enter an Orderful transaction id on the document first if you have one."
+                            invisible="direction != 'out' or state != 'unknown'"/>
+                    <button name="action_resolve_not_sent" type="object" string="Resolve: mark as not sent"
+                            groups="dt_edi_orderful.group_edi_manager"
+                            confirm="Mark this document as not sent so it can be sent again? This does not call Orderful."
+                            invisible="direction != 'out' or state != 'unknown'"/>
                     <button name="action_rebuild" type="object" string="Rebuild"
                             groups="dt_edi_orderful.group_edi_manager"
                             invisible="direction != 'out' or state not in ('draft', 'ready', 'error')"/>
@@ -86,6 +94,7 @@
                 <filter name="inbound" string="Inbound" domain="[('direction', '=', 'in')]"/>
                 <filter name="outbound" string="Outbound" domain="[('direction', '=', 'out')]"/>
                 <filter name="errors" string="Errors" domain="[('state', '=', 'error')]"/>
+                <filter name="unknown" string="Unknown" domain="[('state', '=', 'unknown')]"/>
                 <filter name="ready" string="Ready" domain="[('state', '=', 'ready')]"/>
                 <group>
                     <filter name="group_document" string="Document" context="{'group_by': 'document_type'}"/>

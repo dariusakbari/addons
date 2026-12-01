@@ -1,4 +1,5 @@
 # License OPL-1. See the module manifest license key.
+import hashlib
 import json
 import logging
 import math
@@ -31,37 +32,54 @@ class DtEdiMessageInbound(models.Model):
     _inherit = 'dt.edi.message'
 
     def _ingest_inbound_transaction(self, transaction, client):
-        """Store the raw transaction, then map it.
+        """Store the raw transaction, commit it, then tell Orderful it was retrieved.
 
-        Retrieval is confirmed once the raw JSON is stored, including when
-        mapping fails. Orderful then stops redelivering it, and the message
-        can be retried locally. If the raw row itself cannot be stored, it is
-        not confirmed and the poller will offer it again.
+        Mapping runs after the raw row exists and before the commit. A mapping
+        failure keeps the row in error. The commit happens before the approve
+        call, so a later rollback cannot leave Orderful told "retrieved" with
+        nothing stored. Each caller should invoke this once per polled item
+        inside its own try, so one bad item does not abort the batch.
         """
-        orderful_id = str(transaction.get('id') or '').strip() if isinstance(transaction, dict) else ''
-        if orderful_id:
-            existing = self.search([('orderful_transaction_id', '=', orderful_id)], limit=1)
-            if existing:
-                existing._confirm_retrieval(transaction, client)
-                return existing
         try:
             with self.env.cr.savepoint():
-                message = self._store_inbound_transaction(transaction)
+                message = self._store_and_map(transaction)
         except Exception:
             _logger.exception("Orderful inbound transaction could not be stored")
-            return self.browse()
-        try:
-            with self.env.cr.savepoint():
-                message._route_stored_inbound()
-        except Exception as err:
-            _logger.exception("Orderful inbound transaction %s could not be mapped", message.id)
-            message._set_error(_("Inbound mapping failed: %s") % err)
+            message = self.browse()
+        if not message:
+            return message
+        # The row is durable before Orderful is asked to drop the delivery.
+        self._commit_durable()
         try:
             message._confirm_retrieval(transaction, client)
         except Exception as err:
             _logger.exception("Orderful retrieval confirmation failed for %s", message.id)
             message.delivery_state = 'failed'
             message.message_post(body=escape(str(err)))
+        self._commit_durable()
+        return message
+
+    def _store_and_map(self, transaction):
+        """Store one item, including a sanitized placeholder when the raw value will not fit."""
+        storage_id = _storage_id(transaction)
+        if storage_id:
+            existing = self.search([('orderful_transaction_id', '=', storage_id)], limit=1)
+            if existing:
+                return existing
+        try:
+            with self.env.cr.savepoint():
+                message = self._store_inbound_transaction(transaction, storage_id)
+        except Exception as err:
+            _logger.exception("Orderful inbound item did not fit a normal row")
+            with self.env.cr.savepoint():
+                message = self._store_placeholder(transaction, storage_id, err)
+        if message.state != 'error':
+            try:
+                with self.env.cr.savepoint():
+                    message._route_stored_inbound()
+            except Exception as err:
+                _logger.exception("Orderful inbound transaction %s could not be mapped", message.id)
+                message._set_error(_("Inbound mapping failed: %s") % err)
         return message
 
     def _trading_partners_for_sender(self, isa_id):
@@ -76,19 +94,23 @@ class DtEdiMessageInbound(models.Model):
             ('company_id', 'in', companies.ids),
         ])
 
-    def _store_inbound_transaction(self, transaction):
-        code, source_type = describe_document(transaction if isinstance(transaction, dict) else {})
+    def _store_inbound_transaction(self, transaction, storage_id):
+        safe = _sanitize_json(transaction) if isinstance(transaction, dict) else None
+        if not isinstance(safe, dict):
+            return self._store_placeholder(transaction, storage_id, None)
+        code, source_type = describe_document(safe)
         sender = ''
-        if isinstance(transaction, dict) and isinstance(transaction.get('sender'), dict):
-            sender = str(transaction['sender'].get('isaId') or '').strip()
+        if isinstance(safe.get('sender'), dict):
+            sender = str(safe['sender'].get('isaId') or '').strip()
         partners = self._trading_partners_for_sender(sender)
         trading = partners[:1]
-        delivery = transaction.get('delivery') if isinstance(transaction, dict) and isinstance(transaction.get('delivery'), dict) else {}
+        delivery = safe.get('delivery') if isinstance(safe.get('delivery'), dict) else {}
         delivery_href = str(delivery.get('href') or '')
-        delivery_id = delivery_href.rstrip('/').split('/')[-1] if '/deliver' in delivery_href else ''
-        orderful_id = str(transaction.get('id') or '').strip() if isinstance(transaction, dict) else ''
+        delivery_id = ''
+        if '/deliver' in delivery_href and '\x00' not in delivery_href:
+            delivery_id = delivery_href.rstrip('/').split('/')[-1]
         company = trading.company_id if len(partners) == 1 and trading.company_id else self.env.company
-        return self.sudo().create({
+        message = self.sudo().create({
             'direction': 'in',
             'document_type': code if code in _KNOWN_DOCUMENT_TYPES else 'other',
             'source_document_type': source_type or code or False,
@@ -96,9 +118,42 @@ class DtEdiMessageInbound(models.Model):
             'partner_id': trading.partner_id.id if len(partners) == 1 else False,
             'trading_partner_id': trading.id if len(partners) == 1 else False,
             'company_id': company.id,
-            'payload': json.dumps(transaction, indent=2) if isinstance(transaction, dict) else str(transaction),
-            'orderful_transaction_id': orderful_id or False,
-            'orderful_delivery_id': delivery_id or False,
+            'payload': json.dumps(safe, indent=2),
+            'orderful_transaction_id': storage_id or False,
+            'orderful_delivery_id': _plain_token(delivery_id),
+            'delivery_state': 'pending',
+        })
+        if _contains_nul(transaction):
+            message.message_post(body=escape(_(
+                "The Orderful item contained NUL bytes. They were escaped and the item was stored."
+            )))
+        return message
+
+    def _store_placeholder(self, transaction, storage_id, err):
+        """Keep an unreadable poll item visible so the same item is not fetched forever."""
+        preview = _sanitize_text(_raw_preview(transaction))
+        kind = type(transaction).__name__
+        if err:
+            detail = _sanitize_text(str(err))
+            text = _(
+                "Orderful returned an item that could not be stored (%(kind)s). %(detail)s",
+                kind=kind,
+                detail=detail,
+            )
+        else:
+            text = _(
+                "Orderful returned an item that is not a transaction (%(kind)s). Nothing was imported.",
+                kind=kind,
+            )
+        return self.sudo().create({
+            'direction': 'in',
+            'document_type': 'other',
+            'source_document_type': 'unreadable',
+            'state': 'error',
+            'error_text': text,
+            'company_id': self.env.company.id,
+            'payload': preview,
+            'orderful_transaction_id': storage_id or False,
             'delivery_state': 'pending',
         })
 
@@ -156,16 +211,20 @@ class DtEdiMessageInbound(models.Model):
                     "Retrieval was not confirmed to Orderful because Test mode is on."
                 )))
             return
+        safe = _sanitize_json(transaction) if isinstance(transaction, dict) else {}
         try:
-            result = client.approve_delivery(transaction)
+            result = client.approve_delivery(safe if isinstance(safe, dict) else {})
         except UserError as err:
             self.delivery_state = 'failed'
             self.message_post(body=escape(str(err)))
             return
         if result == 'confirmed':
             self.delivery_state = 'confirmed'
-        elif result == 'missing':
-            self.delivery_state = 'pending'
+        elif result == 'missing' and self.delivery_state != 'failed':
+            self.delivery_state = 'failed'
+            self.message_post(body=escape(_(
+                "No Orderful retrieval link was available. The item stays stored and will not be imported again."
+            )))
 
     def _process_850(self):
         """Create one draft sales order, or record every mapping error and create nothing."""
@@ -242,6 +301,7 @@ class DtEdiMessageInbound(models.Model):
         if duplicate:
             raise EdiMappingError(duplicate)
 
+        self._require_segment_lists(transaction_set)
         errors = []
         parties = read_parties(transaction_set)
         ship_parties = [party for party in parties if party['entity'] == 'ST']
@@ -386,6 +446,29 @@ class DtEdiMessageInbound(models.Model):
         self._align_case_lines(order, specs, trading, currency)
         return order
 
+    def _require_segment_lists(self, transaction_set):
+        """Reject a string or other non-segment where a loop of segments is required."""
+        n1 = transaction_set.get('N1_loop')
+        if n1:
+            if not isinstance(n1, list):
+                raise EdiMappingError(_("The ship-to loop (N1) is not a list of parties."))
+            for index, item in enumerate(n1, start=1):
+                if not isinstance(item, dict):
+                    raise EdiMappingError(_(
+                        "Party %(number)s in the ship-to loop (N1) is not a valid segment.",
+                        number=index,
+                    ))
+        refs = transaction_set.get('referenceInformation')
+        if refs:
+            if not isinstance(refs, list):
+                raise EdiMappingError(_("The reference segment (REF) is not a list."))
+            for index, item in enumerate(refs, start=1):
+                if not isinstance(item, dict):
+                    raise EdiMappingError(_(
+                        "Reference %(number)s is not a valid segment.",
+                        number=index,
+                    ))
+
     def _peek_po_number(self):
         try:
             payload = json.loads(self.payload or '{}')
@@ -435,6 +518,60 @@ class DtEdiMessageInbound(models.Model):
                     "Line %(line)s: the sales order price could not be kept at the purchase order price.",
                     line=spec['line_number'],
                 ))
+
+
+def _storage_id(transaction):
+    """A stable id that can be stored. Unsafe ids are replaced with a hash."""
+    if isinstance(transaction, dict):
+        raw = transaction.get('id')
+        if raw is not None and not isinstance(raw, (dict, list)):
+            text = str(raw).strip()
+            if text and '\x00' not in text:
+                return text[:128]
+    digest = hashlib.sha256(_sanitize_text(_raw_preview(transaction)).encode()).hexdigest()[:24]
+    return 'unreadable-' + digest
+
+
+def _raw_preview(transaction):
+    try:
+        if isinstance(transaction, dict):
+            return json.dumps(_sanitize_json(transaction))
+        return str(transaction)
+    except Exception:
+        return repr(transaction)
+
+
+def _sanitize_text(value):
+    return str(value).replace('\x00', '\\u0000')
+
+
+def _sanitize_json(value):
+    if isinstance(value, str):
+        return value.replace('\x00', '\\u0000')
+    if isinstance(value, dict):
+        return {_sanitize_text(key): _sanitize_json(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json(item) for item in value]
+    if isinstance(value, (int, float, bool)) or value is None:
+        return value
+    return _sanitize_text(value)
+
+
+def _contains_nul(value):
+    if isinstance(value, str):
+        return '\x00' in value
+    if isinstance(value, dict):
+        return any(_contains_nul(key) or _contains_nul(item) for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return any(_contains_nul(item) for item in value)
+    return False
+
+
+def _plain_token(value):
+    text = (value or '').strip()
+    if not text or '\x00' in text or '\\u0000' in text:
+        return False
+    return text[:128]
 
 
 def _json_has_nul(value):

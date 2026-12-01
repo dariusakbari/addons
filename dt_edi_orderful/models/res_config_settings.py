@@ -1,7 +1,9 @@
 # License OPL-1. See the module manifest license key.
 from odoo import _, api, fields, models
-from odoo.exceptions import AccessError
+from odoo.exceptions import AccessError, UserError
 from odoo.tools.misc import str2bool
+
+from odoo.addons.dt_edi_orderful.services.client import orderful_base_url_rejection
 
 
 class ResConfigSettings(models.TransientModel):
@@ -74,9 +76,16 @@ class ResConfigSettings(models.TransientModel):
         return res
 
     def set_values(self):
-        super().set_values()
         if not self.env.user.has_group('base.group_system'):
             raise AccessError(_("Only administrators can change Orderful settings."))
+        allow_raw = self.env['ir.config_parameter'].sudo().get_param('dt_edi_orderful.allow_custom_base_url')
+        allow_custom = str2bool(allow_raw) if allow_raw not in (False, None, '') else False
+        for settings in self:
+            if settings.orderful_base_url:
+                rejection = orderful_base_url_rejection(settings.orderful_base_url, allow_custom=allow_custom)
+                if rejection:
+                    raise UserError(rejection)
+        super().set_values()
         icp = self.env['ir.config_parameter'].sudo()
         icp.set_param('dt_edi_orderful.test_mode', 'True' if self.orderful_test_mode else 'False')
         icp.set_param('dt_edi_orderful.auto_send', 'True' if self.orderful_auto_send else 'False')

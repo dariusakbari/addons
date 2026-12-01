@@ -5,3 +5,4 @@ from . import test_outbound
 from . import test_security
 from . import test_regressions
 from . import test_qa
+from . import test_rt

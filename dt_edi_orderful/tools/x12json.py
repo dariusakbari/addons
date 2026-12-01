@@ -239,9 +239,14 @@ def party_loop(entity_code, partner, identification=None):
 
 
 def read_parties(transaction_set):
-    """Return a list of party dicts from ``N1_loop``."""
+    """Return a list of party dicts from ``N1_loop``. Non-segments are skipped."""
     parties = []
-    for loop in as_list(transaction_set.get('N1_loop')):
+    loops = transaction_set.get('N1_loop')
+    if not isinstance(loops, list):
+        return parties
+    for loop in loops:
+        if not isinstance(loop, dict):
+            continue
         party = first_dict(loop.get('partyIdentification'))
         if not party:
             continue
@@ -269,7 +274,12 @@ def reference_map(transaction_set):
     """
     found = {}
     raw = []
-    for ref in as_list(transaction_set.get('referenceInformation')):
+    refs = transaction_set.get('referenceInformation')
+    if not isinstance(refs, list):
+        return found, raw
+    for ref in refs:
+        if not isinstance(ref, dict):
+            continue
         qualifier = str(ref.get('referenceIdentificationQualifier') or '')
         value = str(ref.get('referenceIdentification') or '')
         if not qualifier:

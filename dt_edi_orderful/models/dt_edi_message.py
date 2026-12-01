@@ -97,14 +97,39 @@ class DtEdiMessage(models.Model):
 
     def write(self, vals):
         target = vals.get('state')
-        if target in ('draft', 'ready', 'received', 'error') and not self.env.context.get('dt_edi_force_resend'):
+        if target in ('draft', 'ready', 'received', 'error'):
             locked = self.filtered(lambda message: message.state in _LOCKED_STATES)
             if locked:
                 raise UserError(_(
-                    "A sent or uncertain EDI document cannot be moved back to %(state)s. Use Force resend.",
+                    "A sent or uncertain EDI document cannot be moved back to %(state)s. "
+                    "Use Force resend or Resolve.",
                     state=target,
                 ))
         return super().write(vals)
+
+    def _write_unlocked(self, vals):
+        """Write a transmission state from a server method.
+
+        RPC cannot call this: the name is private. A context key is not
+        consulted, so a client cannot bypass the lock or skip the chatter line
+        the caller posts before this write.
+        """
+        return super().write(vals)
+
+    def _commit_durable(self):
+        """Commit work that an external system has already been told about.
+
+        The test cursor refuses commit. Production cron and RPC cursors do not,
+        so a later rollback cannot drop a row Orderful has accepted or a
+        retrieval Orderful has been asked to forget.
+        """
+        self.env.flush_all()
+        commit = self.env.cr.commit
+        # Odoo's test cursor replaces commit with a function that raises.
+        # Production and a cursor opened beside the test still commit for real.
+        if getattr(commit, '__name__', '') == 'forbidden':
+            return
+        commit()
 
     @api.model_create_multi
     def create(self, vals_list):
@@ -149,13 +174,24 @@ class DtEdiMessage(models.Model):
         }
 
     def action_send(self):
-        """Send ready outbound documents. Blocked in Test mode. Idempotent once an Orderful id is stored."""
+        """Send ready outbound documents. Blocked in Test mode. Idempotent once an Orderful id is stored.
+
+        Each document is committed after its POST outcome. A later failure in
+        the same RPC call cannot roll back a document Orderful already accepted.
+        """
         self._check_edi_manager()
-        notice = None
+        notices = []
         for message in self:
-            notice = message._send_one()
-        if len(self) == 1 and notice:
-            return self._send_notice(notice)
+            try:
+                notice = message._send_one()
+            except UserError:
+                self._commit_durable()
+                raise
+            self._commit_durable()
+            if notice:
+                notices.append(notice)
+        if len(self) == 1 and notices:
+            return self._send_notice(notices[0])
         return True
 
     def _send_one(self):
@@ -237,8 +273,13 @@ class DtEdiMessage(models.Model):
                 "Force resend confirmed by %(user)s. Orderful does not offer a dedupe lookup, so this can create a second transaction if the previous send arrived.",
                 user=self.env.user.display_name,
             )))
-            message.with_context(dt_edi_force_resend=True).write({'state': 'ready', 'error_text': False})
-            notice = message._send_one()
+            message._write_unlocked({'state': 'ready', 'error_text': False})
+            try:
+                notice = message._send_one()
+            except UserError:
+                self._commit_durable()
+                raise
+            self._commit_durable()
         if len(self) == 1 and notice:
             return self._send_notice(notice)
         return True
@@ -255,11 +296,54 @@ class DtEdiMessage(models.Model):
                     raise UserError(_(
                         "The previous send may have reached Orderful. Use Force resend, which is logged, instead of retrying."
                     ))
+                if message.state != 'error':
+                    raise UserError(_("Only a failed outbound document can be retried. A sent document stays sent."))
                 notice = message._send_one()
             else:
                 raise UserError(_("This document cannot be retried."))
+            self._commit_durable()
         if len(self) == 1 and notice:
             return self._send_notice(notice)
+        return True
+
+    def action_resolve_sent(self):
+        """Mark an uncertain document as sent without calling Orderful.
+
+        The Orderful transaction id already on the document, if a manager typed
+        one, is kept. The decision is posted on the chatter.
+        """
+        self._check_edi_manager()
+        for message in self:
+            if message.direction != 'out' or message.state != 'unknown':
+                raise UserError(_("Only an uncertain outbound document can be marked as sent."))
+            tx = (message.orderful_transaction_id or '').strip()
+            detail = (
+                _("Orderful transaction %s was recorded.") % tx
+                if tx else _("No Orderful transaction id was entered.")
+            )
+            message.message_post(body=escape(_(
+                "Resolved by %(user)s: marked as sent. %(detail)s",
+                user=self.env.user.display_name,
+                detail=detail,
+            )))
+            message._write_unlocked({'state': 'sent', 'error_text': False})
+        return True
+
+    def action_resolve_not_sent(self):
+        """Mark an uncertain document as not sent so a normal Send is allowed."""
+        self._check_edi_manager()
+        for message in self:
+            if message.direction != 'out' or message.state != 'unknown':
+                raise UserError(_("Only an uncertain outbound document can be marked as not sent."))
+            message.message_post(body=escape(_(
+                "Resolved by %(user)s: marked as not sent. A normal send is allowed again.",
+                user=self.env.user.display_name,
+            )))
+            message._write_unlocked({
+                'state': 'ready',
+                'error_text': False,
+                'orderful_transaction_id': False,
+            })
         return True
 
     @api.model
@@ -284,7 +368,10 @@ class DtEdiMessage(models.Model):
         client = OrderfulClient(self.env)
         transactions = client.fetch_inbound()
         for transaction in transactions:
-            self._ingest_inbound_transaction(transaction, client)
+            try:
+                self._ingest_inbound_transaction(transaction, client)
+            except Exception:
+                _logger.exception("Orderful inbound item failed and the rest of the batch continued")
         return True
 
     def _dt_edi_auto_send(self):
@@ -302,6 +389,11 @@ class DtEdiMessage(models.Model):
         if not (user.has_group('dt_edi_orderful.group_edi_manager') or user.has_group('base.group_system')):
             self.message_post(body=escape(_(
                 "Automatic sending is on, but this user is not an EDI manager. The document stays Ready."
+            )))
+            return False
+        if client.test_mode():
+            self.message_post(body=escape(_(
+                "Automatic sending is on, but Test mode is on. The document stays Ready."
             )))
             return False
         try:

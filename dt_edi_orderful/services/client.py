@@ -7,6 +7,7 @@ connection. Tests replace it. While Odoo is running with ``--test-enable``,
 ``dt_edi_allow_http`` in the context, and even then the test suite patches
 ``_http_request`` so nothing is sent to Orderful.
 """
+import http.client
 import json
 import re
 import socket
@@ -28,6 +29,7 @@ _NETWORK_ERRORS = (
     ssl.SSLError,
     ConnectionError,
     OSError,
+    http.client.HTTPException,
 )
 
 
@@ -36,9 +38,76 @@ class OrderfulUncertain(UserError):
 
     Orderful's public transaction API does not document an idempotency key or a
     lookup by our message id. ``idempotency_headers`` stays empty until that
-    exists. A timed-out POST is stored as unknown and is sent again only by
-    Force resend.
+    exists. The document is stored as unknown and is sent again only by Force
+    resend, or closed by a manager with Resolve.
     """
+
+
+def _failure_chain(exc):
+    """The exception and the causes urllib wraps around it."""
+    seen = set()
+    pending = [exc]
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        yield current
+        pending.append(getattr(current, 'reason', None))
+        pending.append(getattr(current, '__cause__', None))
+
+
+def is_pre_connect_failure(exc):
+    """True only when the request cannot have reached Orderful.
+
+    DNS failures, a refused connection, and a connect timeout happen before
+    the HTTP request is written. A read timeout, a reset, a broken pipe, an
+    SSL EOF, or an incomplete body can happen after Orderful accepted it.
+    """
+    for item in _failure_chain(exc):
+        if isinstance(item, (socket.gaierror, ConnectionRefusedError)):
+            return True
+        if isinstance(item, (TimeoutError, socket.timeout)) and 'connect' in str(item).lower():
+            return True
+    return False
+
+
+def orderful_base_url_rejection(url, allow_custom=False):
+    """Return an error string when ``url`` is not an allowed Orderful base URL.
+
+    ``urllib.parse`` decides the host. A userinfo trick such as
+    ``https://evil.com@api.orderful.com`` and a backslash trick such as
+    ``https://evil.com\\@api.orderful.com`` are rejected even when the parsed
+    host looks like orderful.com. ``allow_custom`` skips the check.
+    """
+    if allow_custom:
+        return None
+    raw = (url or '').strip()
+    if not raw or '\\' in raw or any(char in raw for char in ('\x00', ' ', '\t', '\r', '\n')):
+        return _(
+            "The Orderful base URL must be https on an orderful.com host, "
+            "with no user name and no backslash."
+        )
+    parsed = parse.urlparse(raw)
+    host = (parsed.hostname or '').lower()
+    netloc = parsed.netloc or ''
+    allowed = host == 'orderful.com' or host.endswith('.orderful.com')
+    if (
+        parsed.scheme != 'https'
+        or parsed.username
+        or parsed.password
+        or '@' in netloc
+        or not allowed
+        or '..' in host
+        or host.startswith('.')
+        or host.endswith('.')
+    ):
+        return _(
+            "The Orderful base URL must be https on an orderful.com host, "
+            "with no user name and no backslash. "
+            "Set the system parameter dt_edi_orderful.allow_custom_base_url to use another host."
+        )
+    return None
 
 
 class OrderfulClient:
@@ -124,7 +193,9 @@ class OrderfulClient:
                 kind=type(exc).__name__,
                 detail=detail,
             )
-            if method.upper() != 'GET' and self._send_is_uncertain(exc):
+            # Only a failure before the request is written may be retried.
+            # Everything else may already be at Orderful.
+            if method.upper() != 'GET' and not is_pre_connect_failure(exc):
                 raise OrderfulUncertain(message) from exc
             raise UserError(message) from exc
         parsed = self._parse(raw)
@@ -132,42 +203,27 @@ class OrderfulClient:
             detail = raw[:500] if raw else ''
             if settings['api_key']:
                 detail = detail.replace(settings['api_key'], '***')
-            raise UserError(_(
+            message = _(
                 "Orderful returned HTTP %(status)s for %(method)s %(path)s. %(detail)s",
                 status=status,
                 method=method.upper(),
                 path=path,
                 detail=detail,
-            ))
+            )
+            # 4xx is a validation rejection. 5xx and anything else may have been applied.
+            if method.upper() != 'GET' and not (400 <= status < 500):
+                raise OrderfulUncertain(message)
+            raise UserError(message)
         return status, parsed
 
     def _validate_base_url(self, url):
         """Require https on an orderful.com host unless the override parameter is set."""
-        if self._bool_param('dt_edi_orderful.allow_custom_base_url', False):
-            return
-        parsed = parse.urlparse(url or '')
-        host = (parsed.hostname or '').lower()
-        allowed = host == 'orderful.com' or host.endswith('.orderful.com')
-        if parsed.scheme != 'https' or not allowed:
-            raise UserError(_(
-                "The Orderful base URL must be https on an orderful.com host. "
-                "Set the system parameter dt_edi_orderful.allow_custom_base_url to use another host."
-            ))
-
-    @staticmethod
-    def _send_is_uncertain(exc):
-        """True when a POST timed out and Orderful may already have accepted it.
-
-        DNS failures and connection refusals happen before a request is sent,
-        so those stay retryable. A timeout means the request may have arrived.
-        """
-        reason = getattr(exc, 'reason', exc)
-        if isinstance(reason, (TimeoutError, socket.timeout)):
-            return True
-        if isinstance(exc, (TimeoutError, socket.timeout)):
-            return True
-        text = str(reason).lower()
-        return 'timed out' in text or 'timeout' in text
+        rejection = orderful_base_url_rejection(
+            url,
+            allow_custom=self._bool_param('dt_edi_orderful.allow_custom_base_url', False),
+        )
+        if rejection:
+            raise UserError(rejection)
 
     def _http_request(self, method, url, headers, body):
         """Open the network connection. Replace this method in tests. Do not call it from anywhere else."""
@@ -256,7 +312,10 @@ class OrderfulClient:
         if isinstance(payload, dict):
             transaction_id = str(payload.get('id') or payload.get('transactionId') or '')
         if not transaction_id:
-            raise UserError(_("Orderful accepted the call but did not return a transaction id."))
+            raise OrderfulUncertain(_(
+                "Orderful accepted the call but did not return a transaction id. "
+                "The send is unknown and was not retried."
+            ))
         return transaction_id
 
     def idempotency_headers(self, message):
