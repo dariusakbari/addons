@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo noupdate="1">
+    <record id="config_base_url" model="ir.config_parameter">
+        <field name="key">dt_edi_orderful.base_url</field>
+        <field name="value">https://api.orderful.com</field>
+    </record>
+    <record id="config_test_mode" model="ir.config_parameter">
+        <field name="key">dt_edi_orderful.test_mode</field>
+        <field name="value">True</field>
+    </record>
+    <record id="config_auto_send" model="ir.config_parameter">
+        <field name="key">dt_edi_orderful.auto_send</field>
+        <field name="value">False</field>
+    </record>
+    <record id="config_stream" model="ir.config_parameter">
+        <field name="key">dt_edi_orderful.stream</field>
+        <field name="value">test</field>
+    </record>
+    <record id="config_sender_qualifier" model="ir.config_parameter">
+        <field name="key">dt_edi_orderful.sender_qualifier</field>
+        <field name="value">ZZ</field>
+    </record>
+    <record id="config_fetch_limit" model="ir.config_parameter">
+        <field name="key">dt_edi_orderful.fetch_limit</field>
+        <field name="value">30</field>
+    </record>
+</odoo>

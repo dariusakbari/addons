@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="product_template_form_edi" model="ir.ui.view">
+        <field name="name">product.template.form.dt.edi.orderful</field>
+        <field name="model">product.template</field>
+        <field name="inherit_id" ref="product.product_template_form_view"/>
+        <field name="arch" type="xml">
+            <xpath expr="//notebook" position="inside">
+                <page string="EDI" name="dt_edi_orderful">
+                    <group>
+                        <field name="dt_edi_gtin_indicator"/>
+                        <button name="action_set_case_gtin_from_upc" type="object"
+                                string="Set case GTIN-14 from UPC"
+                                class="btn-link"
+                                invisible="product_variant_count != 1"/>
+                    </group>
+                    <p>
+                        The case GTIN-14 is the barcode of the case unit on the product
+                        (a packaging unit of measure). Odoo 19 stores that barcode on the
+                        link between the variant and the unit.
+                    </p>
+                    <field name="dt_edi_buyer_code_ids" context="{'default_product_id': product_variant_id}">
+                        <list editable="bottom">
+                            <field name="product_id" column_invisible="parent.product_variant_count &lt; 2"/>
+                            <field name="partner_id"/>
+                            <field name="code"/>
+                        </list>
+                    </field>
+                </page>
+            </xpath>
+        </field>
+    </record>
+</odoo>

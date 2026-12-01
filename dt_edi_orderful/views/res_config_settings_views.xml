@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="res_config_settings_view_form" model="ir.ui.view">
+        <field name="name">res.config.settings.view.form.inherit.dt.edi.orderful</field>
+        <field name="model">res.config.settings</field>
+        <field name="inherit_id" ref="base.res_config_settings_view_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//form" position="inside">
+                <app string="Orderful EDI" name="dt_edi_orderful" groups="base.group_system">
+                    <block title="Connection" name="dt_edi_orderful_connection">
+                        <setting string="Test mode" help="On by default. While Test mode is on, Odoo never sends a document or a retrieval confirmation to Orderful. Outbound JSON is built and stored only.">
+                            <field name="orderful_test_mode"/>
+                        </setting>
+                        <setting string="Orderful base URL">
+                            <field name="orderful_base_url" placeholder="https://api.orderful.com"/>
+                        </setting>
+                        <setting string="API key" help="Stored as a system parameter. Only administrators can read it.">
+                            <field name="orderful_api_key" password="True"/>
+                        </setting>
+                        <setting string="Sender ID" help="Our ISA ID. The qualifier is kept for the guide and is not written into the JSON.">
+                            <field name="orderful_sender_id"/>
+                            <field name="orderful_sender_qualifier"/>
+                        </setting>
+                        <setting string="Orderful stream" help="Used only when a send is allowed. Leave this on Test until the partnership goes live. Turning Test mode off does not switch the stream to Live.">
+                            <field name="orderful_stream"/>
+                        </setting>
+                    </block>
+                    <block title="Inbound" name="dt_edi_orderful_inbound">
+                        <setting string="Poller bucket" help="The scheduled fetch is installed inactive. Turn it on only after the bucket ID and API key are set.">
+                            <field name="orderful_poller_bucket_id"/>
+                            <field name="orderful_fetch_limit"/>
+                        </setting>
+                    </block>
+                    <block title="Sending" name="dt_edi_orderful_sending">
+                        <setting string="Automatic send" help="Off by default. A hook on confirm, delivery and invoice posting can send when this is on. Test mode still blocks the HTTP call, and the user must be an EDI manager.">
+                            <field name="orderful_auto_send"/>
+                        </setting>
+                    </block>
+                </app>
+            </xpath>
+        </field>
+    </record>
+</odoo>

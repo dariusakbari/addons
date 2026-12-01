@@ -1,0 +1,541 @@
+# License OPL-1. See the module manifest license key.
+import json
+from datetime import datetime
+
+from odoo import _, api, fields, models
+from odoo.exceptions import UserError
+
+from odoo.addons.dt_edi_orderful.services.client import OrderfulClient
+from odoo.addons.dt_edi_orderful.tools.x12json import (
+    TYPE_BY_CODE,
+    apply_product_identifiers,
+    finalize_trailer,
+    format_implied_decimals,
+    format_price,
+    format_qty,
+    party_loop,
+    x12_date,
+    x12_time,
+)
+
+
+class DtEdiMessageOutbound(models.Model):
+    _inherit = 'dt.edi.message'
+
+    def _queue_855(self, order):
+        trading = order._dt_edi_trading_partner()
+        return self._queue_outbound(
+            '855',
+            trading,
+            order.company_id,
+            {'sale_order_id': order},
+            lambda: self._compose_855(order, trading),
+        )
+
+    def _queue_856(self, picking):
+        order = picking.sale_id
+        trading = order._dt_edi_trading_partner() if order else self.env['dt.edi.partner']
+        return self._queue_outbound(
+            '856',
+            trading,
+            picking.company_id,
+            {'picking_id': picking, 'sale_order_id': order},
+            lambda: self._compose_856(picking, order, trading),
+        )
+
+    def _queue_810(self, invoice):
+        orders = invoice.invoice_line_ids.sale_line_ids.order_id
+        trading = orders[:1]._dt_edi_trading_partner() if orders else self.env['dt.edi.partner']
+        if not trading and invoice.partner_id:
+            trading = invoice.partner_id.commercial_partner_id.dt_edi_trading_partner_id
+        return self._queue_outbound(
+            '810',
+            trading,
+            invoice.company_id,
+            {'invoice_id': invoice, 'sale_order_id': orders[:1]},
+            lambda: self._compose_810(invoice, orders, trading),
+        )
+
+    def _queue_outbound(self, document_type, trading, company, links, composer):
+        if not trading or not trading.document_enabled(document_type):
+            return self.browse()
+        domain = [
+            ('direction', '=', 'out'),
+            ('document_type', '=', document_type),
+            ('trading_partner_id', '=', trading.id),
+        ]
+        for field_name, record in links.items():
+            if record:
+                domain.append((field_name, '=', record.id))
+        existing = self.sudo().search(domain, limit=1, order='id desc')
+        if existing:
+            return existing
+        transaction_set, errors, po_number = composer()
+        body, seal_errors, control = self._seal(trading, document_type, transaction_set)
+        errors = list(errors) + list(seal_errors)
+        values = {
+            'direction': 'out',
+            'document_type': document_type,
+            'state': 'error' if errors else 'ready',
+            'partner_id': trading.partner_id.id,
+            'trading_partner_id': trading.id,
+            'company_id': company.id if company else trading.company_id.id,
+            'po_number': po_number or False,
+            'control_number': control,
+            'payload': json.dumps(body, indent=2),
+            'error_text': '\n'.join(errors) if errors else False,
+            'delivery_state': 'none',
+        }
+        for field_name, record in links.items():
+            values[field_name] = record.id if record else False
+        message = self.sudo().create(values)
+        if errors:
+            message._set_error(errors)
+            if document_type == '855' and trading.require_855 and links.get('sale_order_id'):
+                links['sale_order_id'].message_post(body=_(
+                    "The 855 is required for this customer and could not be built. The sales order was still confirmed."
+                ))
+        else:
+            message._dt_edi_auto_send()
+        return message
+
+    def action_rebuild(self):
+        self._check_edi_manager()
+        for message in self:
+            if message.direction != 'out':
+                raise UserError(_("Only an outbound document can be rebuilt."))
+            if message.state == 'sent' or message.orderful_transaction_id:
+                raise UserError(_("A document that was already sent is not rebuilt, so the Orderful transaction is not duplicated."))
+            message._rebuild_payload()
+        return True
+
+    def _rebuild_payload(self):
+        self.ensure_one()
+        trading = self.trading_partner_id
+        if self.document_type == '855' and self.sale_order_id:
+            transaction_set, errors, po_number = self._compose_855(self.sale_order_id, trading)
+        elif self.document_type == '856' and self.picking_id:
+            transaction_set, errors, po_number = self._compose_856(
+                self.picking_id, self.sale_order_id, trading,
+            )
+        elif self.document_type == '810' and self.invoice_id:
+            orders = self.invoice_id.invoice_line_ids.sale_line_ids.order_id
+            transaction_set, errors, po_number = self._compose_810(self.invoice_id, orders, trading)
+        else:
+            raise UserError(_("This document is not linked to a record that can be rebuilt."))
+        body, seal_errors, control = self._seal(trading, self.document_type, transaction_set)
+        errors = list(errors) + list(seal_errors)
+        self.write({
+            'payload': json.dumps(body, indent=2),
+            'control_number': control,
+            'po_number': po_number or False,
+            'state': 'error' if errors else 'ready',
+            'error_text': '\n'.join(errors) if errors else False,
+        })
+        if errors:
+            self.message_post(body='\n'.join(errors))
+
+    @api.model
+    def _seal(self, trading, code, transaction_set):
+        client = OrderfulClient(self.env)
+        settings = client.params()
+        control = self.env['ir.sequence'].next_by_code('dt.edi.orderful.control') or '1'
+        control = str(control).zfill(4)[-9:]
+        ordered = {
+            'transactionSetHeader': [{
+                'transactionSetIdentifierCode': code,
+                'transactionSetControlNumber': control,
+            }],
+        }
+        for key, value in transaction_set.items():
+            if key not in ('transactionSetHeader', 'transactionSetTrailer'):
+                ordered[key] = value
+        finalize_trailer(ordered, control)
+        errors = []
+        if not settings['sender_id']:
+            errors.append(_("The Orderful sender ID is not set."))
+        if not trading or not trading.orderful_isa_id:
+            errors.append(_("The trading partner has no Orderful partner ID."))
+        body = {
+            'type': {'name': TYPE_BY_CODE[code]},
+            'stream': trading._stream() if trading else settings['stream'],
+            'sender': {'isaId': settings['sender_id']},
+            'receiver': {'isaId': trading.orderful_isa_id if trading else ''},
+            'message': {'transactionSets': [ordered]},
+        }
+        return body, errors, control
+
+    def _compose_855(self, order, trading):
+        errors = []
+        po_number = (order.client_order_ref or '').strip()
+        if not po_number:
+            errors.append(_("The sales order has no customer PO number."))
+        elif len(po_number) > 22:
+            errors.append(_("The PO number is longer than 22 characters."))
+        transaction_set = {
+            'beginningSegmentForPurchaseOrderAcknowledgment': [{
+                'transactionSetPurposeCode': '00',
+                'acknowledgmentTypeCode': trading.ack_type_code or 'AC',
+                'purchaseOrderNumber': po_number[:22],
+                'date': x12_date(order.date_order),
+                'date1': x12_date(fields.Date.context_today(order)),
+            }],
+        }
+        if order.dt_edi_department:
+            transaction_set['referenceInformation'] = [{
+                'referenceIdentificationQualifier': trading.department_ref_qualifier or 'DP',
+                'referenceIdentification': order.dt_edi_department,
+            }]
+        ship = order.partner_shipping_id or order.partner_id
+        transaction_set['N1_loop'] = [
+            party_loop('BT', order.partner_id.commercial_partner_id),
+            party_loop('ST', ship, trading._ship_to_identification(ship)),
+        ]
+        lines = order.order_line.filtered(lambda line: not line.display_type and line.product_id)
+        if not lines:
+            errors.append(_("The sales order has no product lines."))
+        loops = []
+        for index, line in enumerate(lines, start=1):
+            loops.append(self._ack_line(trading, order, line, index, errors))
+        transaction_set['PO1_loop'] = loops
+        transaction_set['CTT_loop'] = [{
+            'transactionTotals': [{'numberOfLineItems': str(len(loops))}],
+        }]
+        return transaction_set, errors, po_number
+
+    def _ack_line(self, trading, order, line, index, errors):
+        pairs = trading._product_id_pairs(line.product_id)
+        if not pairs:
+            errors.append(_(
+                "%(product)s has no product identifier for this customer.",
+                product=line.product_id.display_name,
+            ))
+        quantity, price = self._case_qty_price(line.product_uom_qty, line.price_unit, line.product_uom_id, trading)
+        baseline = {
+            'assignedIdentification': line.dt_edi_line_number or str(index),
+            'quantity': format_qty(quantity),
+            'unitOrBasisForMeasurementCode': trading.case_uom_x12,
+            'unitPrice': format_price(price),
+        }
+        apply_product_identifiers(baseline, pairs)
+        ack_date = order.dt_edi_requested_ship_date or (
+            order.commitment_date.date() if order.commitment_date else fields.Date.context_today(order)
+        )
+        return {
+            'baselineItemData': [baseline],
+            'PID_loop': [{
+                'productItemDescription': [{
+                    'itemDescriptionTypeCode': 'F',
+                    'description': (line.name or line.product_id.display_name or '')[:80],
+                }],
+            }],
+            'ACK_loop': [{
+                'lineItemAcknowledgment': [{
+                    'lineItemStatusCode': trading._line_ack_status(line),
+                    'quantity': format_qty(quantity),
+                    'unitOrBasisForMeasurementCode': trading.case_uom_x12,
+                    'dateTimeQualifier': trading.ack_date_qualifier,
+                    'date': x12_date(ack_date),
+                }],
+            }],
+        }
+
+    def _compose_856(self, picking, order, trading):
+        errors = []
+        po_number = (order.client_order_ref or '').strip() if order else ''
+        if not order:
+            errors.append(_("The delivery is not linked to a sales order."))
+        elif not po_number:
+            errors.append(_("The sales order has no customer PO number."))
+        shipment_id = (picking.name or '')[:30]
+        if not shipment_id:
+            errors.append(_("The delivery has no name to use as the shipment id."))
+        done = picking.date_done or picking.scheduled_date or fields.Datetime.now()
+        transaction_set = {
+            'beginningSegmentForShipNotice': [{
+                'transactionSetPurposeCode': trading.asn_purpose_code or '00',
+                'shipmentIdentification': shipment_id,
+                'date': x12_date(done),
+                'time': x12_time(done if isinstance(done, datetime) else fields.Datetime.now()),
+                'hierarchicalStructureCode': trading._hierarchy_code(),
+            }],
+        }
+        levels = []
+        next_id = 1
+        shipment = {
+            'hierarchicalLevel': [self._hl(next_id, trading.asn_root_parent, 'S')],
+        }
+        carrier = self._carrier_segment(picking, trading)
+        if carrier:
+            shipment['carrierDetailsRoutingSequenceTransitTime'] = [carrier]
+        shipment['dateTimeReference'] = [{
+            'dateTimeQualifier': '011',
+            'date': x12_date(done),
+        }]
+        parties = [party_loop('SF', picking.company_id.partner_id)]
+        if order and order.partner_shipping_id:
+            parties.append(party_loop(
+                'ST',
+                order.partner_shipping_id,
+                trading._ship_to_identification(order.partner_shipping_id),
+            ))
+        shipment['N1_loop'] = parties
+        levels.append(shipment)
+        shipment_hl = next_id
+        next_id += 1
+        levels.append({
+            'hierarchicalLevel': [self._hl(next_id, shipment_hl, 'O')],
+            'purchaseOrderReference': [{'purchaseOrderNumber': po_number[:22]}],
+        })
+        order_hl = next_id
+        next_id += 1
+        items = self._shipment_items(picking, trading)
+        if not items:
+            errors.append(_("The delivery has no done quantities."))
+        if trading.asn_structure == 'pack':
+            packs = {}
+            for item in items:
+                packs.setdefault(item['pack_key'], []).append(item)
+            for pack_key, pack_items in packs.items():
+                levels.append({
+                    'hierarchicalLevel': [self._hl(next_id, order_hl, 'P')],
+                    'marksAndNumbersInformation': [{
+                        'marksAndNumbersQualifier': trading.asn_pack_mark_qualifier or 'GM',
+                        'marksAndNumbers': pack_key[:48],
+                    }],
+                })
+                pack_hl = next_id
+                next_id += 1
+                for item in pack_items:
+                    levels.append(self._item_level(trading, item, pack_hl, next_id, errors))
+                    next_id += 1
+        else:
+            for item in items:
+                levels.append(self._item_level(trading, item, order_hl, next_id, errors))
+                next_id += 1
+        transaction_set['HL_loop'] = levels
+        return transaction_set, errors, po_number
+
+    def _hl(self, identifier, parent, code):
+        level = {
+            'hierarchicalIDNumber': str(identifier),
+            'hierarchicalLevelCode': code,
+        }
+        if parent not in (False, None, ''):
+            level['hierarchicalParentIDNumber'] = str(parent)
+        return level
+
+    def _carrier_segment(self, picking, trading):
+        scac = (trading.asn_carrier_scac or '').strip()
+        if not scac and 'carrier_id' in picking._fields and picking.carrier_id:
+            carrier = picking.carrier_id
+            scac = (carrier.ref if 'ref' in carrier._fields else '') or ''
+        method = (trading.asn_transport_method or '').strip()
+        if not scac and not method:
+            return None
+        segment = {}
+        if scac:
+            segment['identificationCodeQualifier'] = '2'
+            segment['identificationCode'] = scac
+        if method:
+            segment['transportationMethodTypeCode'] = method
+        return segment
+
+    def _shipment_items(self, picking, trading):
+        case = trading.case_uom_id
+        items = []
+        moves = picking.move_ids.filtered(lambda move: move.state == 'done' and move.product_id)
+        for move in moves:
+            lines = move.move_line_ids.filtered(lambda line: line.quantity)
+            if trading.include_lot_expiry and lines:
+                for move_line in lines:
+                    items.append(self._item_from_move_line(move, move_line, case, trading))
+            else:
+                quantity = move.product_uom._compute_quantity(move.quantity, case) if move.product_uom else move.quantity
+                items.append({
+                    'product': move.product_id,
+                    'qty': quantity,
+                    'line_number': self._sale_line_number(move),
+                    'lot': False,
+                    'best_before': False,
+                    'pack_key': picking.name or 'SHIPMENT',
+                })
+        return items
+
+    def _item_from_move_line(self, move, move_line, case, trading):
+        uom = move_line.product_uom_id or move.product_uom
+        quantity = uom._compute_quantity(move_line.quantity, case) if uom else move_line.quantity
+        pack = move_line.result_package_id
+        pack_key = pack.name if pack else (move.picking_id.name or 'SHIPMENT')
+        lot = move_line.lot_id
+        return {
+            'product': move.product_id,
+            'qty': quantity,
+            'line_number': self._sale_line_number(move),
+            'lot': lot.name if lot else False,
+            'best_before': self._lot_best_before(lot) if trading.include_lot_expiry else False,
+            'pack_key': pack_key,
+        }
+
+    def _sale_line_number(self, move):
+        line = move.sale_line_id[:1] if 'sale_line_id' in move._fields else self.env['sale.order.line']
+        if line and line.dt_edi_line_number:
+            return line.dt_edi_line_number
+        return False
+
+    def _lot_best_before(self, lot):
+        """Read a best-before date without depending on the expiry module."""
+        if not lot or 'expiration_date' not in lot._fields:
+            return False
+        value = lot.expiration_date
+        if not value:
+            return False
+        if isinstance(value, datetime):
+            return value.date()
+        return value
+
+    def _item_level(self, trading, item, parent, identifier, errors):
+        pairs = trading._product_id_pairs(item['product'])
+        if not pairs:
+            errors.append(_(
+                "%(product)s has no product identifier for this customer.",
+                product=item['product'].display_name,
+            ))
+        identification = {}
+        if item['line_number']:
+            identification['assignedIdentification'] = item['line_number']
+        apply_product_identifiers(identification, pairs)
+        level = {
+            'hierarchicalLevel': [self._hl(identifier, parent, 'I')],
+            'itemIdentification': [identification] if identification else [],
+            'itemDetailShipment': [{
+                'numberOfUnitsShipped': format_qty(item['qty']),
+                'unitOrBasisForMeasurementCode': trading.case_uom_x12,
+            }],
+        }
+        if not level['itemIdentification']:
+            del level['itemIdentification']
+        # TODO: Loblaw may require lot and best-before in a different segment.
+        if trading.include_lot_expiry and item.get('lot'):
+            level['referenceInformation'] = [{
+                'referenceIdentificationQualifier': trading.lot_ref_qualifier or 'LT',
+                'referenceIdentification': item['lot'],
+            }]
+        if trading.include_lot_expiry and item.get('best_before'):
+            level['dateTimeReference'] = [{
+                'dateTimeQualifier': trading.expiry_date_qualifier or '036',
+                'date': x12_date(item['best_before']),
+            }]
+        return level
+
+    def _compose_810(self, invoice, orders, trading):
+        errors = []
+        po_numbers = sorted({(order.client_order_ref or '').strip() for order in orders if order.client_order_ref})
+        if len(orders) > 1 and len(po_numbers) > 1:
+            errors.append(_(
+                "The invoice covers more than one purchase order (%s). TODO: the guide must define a consolidated invoice.",
+                ', '.join(po_numbers),
+            ))
+        po_number = po_numbers[0] if len(po_numbers) == 1 else ''
+        if not po_number:
+            errors.append(_("The invoice is not linked to a sales order with a customer PO number."))
+        invoice_number = invoice.name if invoice.name and invoice.name != '/' else ''
+        if not invoice_number:
+            errors.append(_("The invoice has no number yet. Post it before building the 810."))
+        elif len(invoice_number) > 22:
+            errors.append(_("The invoice number is longer than 22 characters."))
+        transaction_set = {
+            'beginningSegmentForInvoice': [{
+                'date': x12_date(invoice.invoice_date or fields.Date.context_today(invoice)),
+                'invoiceNumber': (invoice_number or '')[:22],
+                'purchaseOrderNumber': po_number[:22],
+                'transactionSetPurposeCode': '00',
+            }],
+        }
+        order = orders[:1]
+        if order and order.dt_edi_department:
+            transaction_set['referenceInformation'] = [{
+                'referenceIdentificationQualifier': trading.department_ref_qualifier or 'DP',
+                'referenceIdentification': order.dt_edi_department,
+            }]
+        parties = [party_loop('RI', invoice.company_id.partner_id)]
+        if invoice.partner_id:
+            parties.append(party_loop('BT', invoice.partner_id.commercial_partner_id))
+        ship = order.partner_shipping_id if order else self.env['res.partner']
+        if ship:
+            parties.append(party_loop('ST', ship, trading._ship_to_identification(ship)))
+        transaction_set['N1_loop'] = parties
+        terms = self._terms_segment(invoice, trading)
+        if terms:
+            transaction_set['termsOfSaleDeferredTermsOfSale'] = [terms]
+        loops = []
+        lines = invoice.invoice_line_ids.filtered(
+            lambda line: line.product_id and line.display_type not in ('line_section', 'line_note', 'line_subsection')
+        )
+        if not lines:
+            errors.append(_("The invoice has no product lines."))
+        for index, line in enumerate(lines, start=1):
+            sale_line = line.sale_line_ids[:1]
+            pairs = trading._product_id_pairs(line.product_id)
+            if not pairs:
+                errors.append(_(
+                    "%(product)s has no product identifier for this customer.",
+                    product=line.product_id.display_name,
+                ))
+            quantity, price = self._case_qty_price(line.quantity, line.price_unit, line.product_uom_id, trading)
+            baseline = {
+                'assignedIdentification': (sale_line.dt_edi_line_number if sale_line else '') or str(index),
+                'quantityInvoiced': format_qty(quantity),
+                'unitOrBasisForMeasurementCode': trading.case_uom_x12,
+                'unitPrice': format_price(price),
+            }
+            apply_product_identifiers(baseline, pairs)
+            loops.append({
+                'baselineItemDataInvoice': [baseline],
+                'PID_loop': [{
+                    'productItemDescription': [{
+                        'itemDescriptionTypeCode': 'F',
+                        'description': (line.name or line.product_id.display_name or '')[:80],
+                    }],
+                }],
+            })
+        transaction_set['IT1_loop'] = loops
+        amount = invoice.amount_total if trading.invoice_total_source == 'amount_total' else invoice.amount_untaxed
+        if trading.tds_amount_mode == 'decimal':
+            amount_text = format_price(amount)
+        else:
+            rounded = invoice.currency_id.round(amount) if invoice.currency_id else amount
+            places = invoice.currency_id.decimal_places if invoice.currency_id else 2
+            amount_text = format_implied_decimals(rounded, places)
+        transaction_set['totalMonetaryValueSummary'] = [{'amount': amount_text}]
+        if trading.include_tax and invoice.amount_tax:
+            transaction_set['taxInformation'] = [{
+                'taxTypeCode': trading.tax_type_code or 'ST',
+                'monetaryAmount': format_price(invoice.amount_tax),
+            }]
+        transaction_set['transactionTotals'] = [{'numberOfLineItems': str(len(loops))}]
+        return transaction_set, errors, po_number
+
+    def _terms_segment(self, invoice, trading):
+        term = invoice.invoice_payment_term_id
+        if not term or not term.line_ids:
+            return None
+        days = term.line_ids[0].nb_days or 0
+        if not days:
+            return None
+        return {
+            'termsTypeCode': trading.terms_type_code or '01',
+            'termsBasisDateCode': trading.terms_basis_date_code or '3',
+            'termsNetDays': str(days),
+            'description': term.name or '',
+        }
+
+    def _case_qty_price(self, quantity, price, uom, trading):
+        case = trading.case_uom_id
+        if not uom or uom == case:
+            return quantity, price
+        case_qty = uom._compute_quantity(quantity, case)
+        if not uom.factor:
+            return case_qty, price
+        case_price = price * (case.factor / uom.factor)
+        return case_qty, case_price

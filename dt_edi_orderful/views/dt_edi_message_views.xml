@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="dt_edi_message_view_list" model="ir.ui.view">
+        <field name="name">dt.edi.message.list</field>
+        <field name="model">dt.edi.message</field>
+        <field name="arch" type="xml">
+            <list decoration-danger="state == 'error'" decoration-success="state in ('sent', 'done')">
+                <field name="name"/>
+                <field name="direction"/>
+                <field name="document_type"/>
+                <field name="partner_id"/>
+                <field name="po_number"/>
+                <field name="state"/>
+                <field name="orderful_transaction_id"/>
+                <field name="company_id" groups="base.group_multi_company"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="dt_edi_message_view_form" model="ir.ui.view">
+        <field name="name">dt.edi.message.form</field>
+        <field name="model">dt.edi.message</field>
+        <field name="arch" type="xml">
+            <form>
+                <header>
+                    <button name="action_send" type="object" string="Send" class="btn-primary"
+                            groups="dt_edi_orderful.group_edi_manager"
+                            invisible="direction != 'out' or state not in ('ready', 'error')"/>
+                    <button name="action_resend" type="object" string="Resend"
+                            groups="dt_edi_orderful.group_edi_manager"
+                            invisible="direction != 'out' or state != 'sent'"/>
+                    <button name="action_retry" type="object" string="Retry"
+                            groups="dt_edi_orderful.group_edi_manager"
+                            invisible="state != 'error'"/>
+                    <button name="action_rebuild" type="object" string="Rebuild"
+                            groups="dt_edi_orderful.group_edi_manager"
+                            invisible="direction != 'out' or state not in ('draft', 'ready', 'error')"/>
+                    <field name="state" widget="statusbar" statusbar_visible="draft,ready,sent,received,error,done"/>
+                </header>
+                <sheet>
+                    <div class="oe_title">
+                        <h1><field name="name" readonly="1"/></h1>
+                    </div>
+                    <group>
+                        <group>
+                            <field name="direction"/>
+                            <field name="document_type"/>
+                            <field name="partner_id"/>
+                            <field name="trading_partner_id"/>
+                            <field name="company_id" groups="base.group_multi_company"/>
+                        </group>
+                        <group>
+                            <field name="po_number"/>
+                            <field name="control_number"/>
+                            <field name="orderful_transaction_id"/>
+                            <field name="orderful_delivery_id"/>
+                            <field name="delivery_state"/>
+                            <field name="sale_order_id"/>
+                            <field name="picking_id"/>
+                            <field name="invoice_id"/>
+                        </group>
+                    </group>
+                    <group string="Errors" invisible="not error_text">
+                        <field name="error_text" nolabel="1"/>
+                    </group>
+                    <group string="Payload">
+                        <field name="payload" nolabel="1" widget="text"/>
+                    </group>
+                </sheet>
+                <chatter/>
+            </form>
+        </field>
+    </record>
+
+    <record id="dt_edi_message_view_search" model="ir.ui.view">
+        <field name="name">dt.edi.message.search</field>
+        <field name="model">dt.edi.message</field>
+        <field name="arch" type="xml">
+            <search>
+                <field name="name"/>
+                <field name="po_number"/>
+                <field name="partner_id"/>
+                <field name="orderful_transaction_id"/>
+                <filter name="inbound" string="Inbound" domain="[('direction', '=', 'in')]"/>
+                <filter name="outbound" string="Outbound" domain="[('direction', '=', 'out')]"/>
+                <filter name="errors" string="Errors" domain="[('state', '=', 'error')]"/>
+                <filter name="ready" string="Ready" domain="[('state', '=', 'ready')]"/>
+                <group>
+                    <filter name="group_document" string="Document" context="{'group_by': 'document_type'}"/>
+                    <filter name="group_partner" string="Customer" context="{'group_by': 'partner_id'}"/>
+                    <filter name="group_state" string="Status" context="{'group_by': 'state'}"/>
+                </group>
+            </search>
+        </field>
+    </record>
+
+    <record id="action_dt_edi_message" model="ir.actions.act_window">
+        <field name="name">EDI messages</field>
+        <field name="res_model">dt.edi.message</field>
+        <field name="view_mode">list,form</field>
+        <field name="search_view_id" ref="dt_edi_message_view_search"/>
+    </record>
+
+    <record id="action_fetch_inbound_850" model="ir.actions.server">
+        <field name="name">Fetch inbound 850</field>
+        <field name="model_id" ref="model_dt_edi_message"/>
+        <field name="state">code</field>
+        <field name="code">action = model.action_fetch_inbound_850()</field>
+        <field name="group_ids" eval="[(4, ref('group_edi_manager'))]"/>
+    </record>
+</odoo>

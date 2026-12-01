@@ -1,0 +1,5 @@
+# License OPL-1. See the module manifest license key.
+from . import test_gtin
+from . import test_inbound_850
+from . import test_outbound
+from . import test_security

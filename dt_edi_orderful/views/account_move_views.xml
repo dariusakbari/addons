@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_move_form_edi" model="ir.ui.view">
+        <field name="name">account.move.form.dt.edi.orderful</field>
+        <field name="model">account.move</field>
+        <field name="inherit_id" ref="account.view_move_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//div[@name='button_box']" position="inside">
+                <button name="action_view_edi_messages" type="object" class="oe_stat_button" icon="fa-exchange"
+                        invisible="dt_edi_message_count == 0">
+                    <field name="dt_edi_message_count" widget="statinfo" string="EDI"/>
+                </button>
+            </xpath>
+        </field>
+    </record>
+</odoo>

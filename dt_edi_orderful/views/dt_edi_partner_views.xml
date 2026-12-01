@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="dt_edi_partner_view_list" model="ir.ui.view">
+        <field name="name">dt.edi.partner.list</field>
+        <field name="model">dt.edi.partner</field>
+        <field name="arch" type="xml">
+            <list>
+                <field name="partner_id"/>
+                <field name="orderful_isa_id"/>
+                <field name="enable_850"/>
+                <field name="enable_855"/>
+                <field name="enable_856"/>
+                <field name="enable_810"/>
+                <field name="company_id" groups="base.group_multi_company"/>
+            </list>
+        </field>
+    </record>
+
+    <record id="dt_edi_partner_view_form" model="ir.ui.view">
+        <field name="name">dt.edi.partner.form</field>
+        <field name="model">dt.edi.partner</field>
+        <field name="arch" type="xml">
+            <form>
+                <header>
+                    <button name="action_fetch_inbound_850" type="object" string="Fetch now"
+                            groups="dt_edi_orderful.group_edi_manager"/>
+                </header>
+                <sheet>
+                    <div class="oe_title">
+                        <label for="partner_id"/>
+                        <h1><field name="partner_id" placeholder="Customer company"/></h1>
+                    </div>
+                    <group>
+                        <group string="Orderful">
+                            <field name="orderful_isa_id"/>
+                            <field name="orderful_stream"/>
+                            <field name="company_id" groups="base.group_multi_company"/>
+                            <field name="active"/>
+                        </group>
+                        <group string="Documents">
+                            <field name="enable_850"/>
+                            <field name="enable_855"/>
+                            <field name="enable_856"/>
+                            <field name="enable_810"/>
+                        </group>
+                    </group>
+                    <notebook>
+                        <page string="Products" name="products">
+                            <group>
+                                <group string="Identifier order">
+                                    <field name="product_id_1"/>
+                                    <field name="product_id_2"/>
+                                    <field name="product_id_3"/>
+                                </group>
+                                <group string="X12 qualifiers">
+                                    <field name="qualifier_buyer_article"/>
+                                    <field name="qualifier_gtin14"/>
+                                    <field name="qualifier_upc"/>
+                                </group>
+                            </group>
+                            <group>
+                                <group string="Cases and price">
+                                    <field name="case_uom_id"/>
+                                    <field name="case_uom_x12"/>
+                                    <field name="price_tolerance"/>
+                                </group>
+                                <group string="Ship-to">
+                                    <field name="ship_to_match"/>
+                                    <field name="ship_to_id_qualifier"/>
+                                    <field name="department_ref_qualifier"/>
+                                </group>
+                            </group>
+                        </page>
+                        <page string="855" name="ack">
+                            <group>
+                                <field name="require_855"/>
+                                <field name="ack_type_code"/>
+                                <field name="ack_line_status_code"/>
+                                <field name="ack_date_qualifier"/>
+                            </group>
+                        </page>
+                        <page string="856" name="asn">
+                            <group>
+                                <group>
+                                    <field name="asn_structure"/>
+                                    <field name="asn_hierarchy_code"/>
+                                    <field name="asn_purpose_code"/>
+                                    <field name="asn_root_parent"/>
+                                </group>
+                                <group>
+                                    <field name="asn_transport_method"/>
+                                    <field name="asn_carrier_scac"/>
+                                    <field name="asn_pack_mark_qualifier"/>
+                                    <field name="include_lot_expiry"/>
+                                    <field name="lot_ref_qualifier"/>
+                                    <field name="expiry_date_qualifier"/>
+                                </group>
+                            </group>
+                        </page>
+                        <page string="810" name="invoice">
+                            <group>
+                                <field name="tds_amount_mode"/>
+                                <field name="invoice_total_source"/>
+                                <field name="include_tax"/>
+                                <field name="tax_type_code"/>
+                                <field name="terms_type_code"/>
+                                <field name="terms_basis_date_code"/>
+                            </group>
+                        </page>
+                        <page string="Guide notes" name="notes">
+                            <field name="guide_notes" placeholder="Decisions still waiting on the implementation guide"/>
+                        </page>
+                    </notebook>
+                </sheet>
+                <chatter/>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_dt_edi_partner" model="ir.actions.act_window">
+        <field name="name">Trading partners</field>
+        <field name="res_model">dt.edi.partner</field>
+        <field name="view_mode">list,form</field>
+    </record>
+</odoo>

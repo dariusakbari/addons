@@ -1,0 +1,10 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_dt_edi_message_sales,dt.edi.message.sales,model_dt_edi_message,sales_team.group_sale_salesman,1,0,0,0
+access_dt_edi_message_manager,dt.edi.message.manager,model_dt_edi_message,group_edi_manager,1,1,1,1
+access_dt_edi_message_system,dt.edi.message.system,model_dt_edi_message,base.group_system,1,1,1,1
+access_dt_edi_partner_sales,dt.edi.partner.sales,model_dt_edi_partner,sales_team.group_sale_salesman,1,0,0,0
+access_dt_edi_partner_manager,dt.edi.partner.manager,model_dt_edi_partner,group_edi_manager,1,1,1,1
+access_dt_edi_partner_system,dt.edi.partner.system,model_dt_edi_partner,base.group_system,1,1,1,1
+access_dt_edi_buyer_code_sales,dt.edi.buyer.code.sales,model_dt_edi_buyer_code,sales_team.group_sale_salesman,1,0,0,0
+access_dt_edi_buyer_code_manager,dt.edi.buyer.code.manager,model_dt_edi_buyer_code,group_edi_manager,1,1,1,1
+access_dt_edi_buyer_code_system,dt.edi.buyer.code.system,model_dt_edi_buyer_code,base.group_system,1,1,1,1

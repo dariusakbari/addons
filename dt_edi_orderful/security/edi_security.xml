@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record model="res.groups.privilege" id="res_groups_privilege_edi">
+        <field name="name">EDI</field>
+        <field name="sequence">25</field>
+        <field name="category_id" ref="base.module_category_sales"/>
+    </record>
+
+    <record id="group_edi_manager" model="res.groups">
+        <field name="name">EDI Manager</field>
+        <field name="sequence">10</field>
+        <field name="privilege_id" ref="res_groups_privilege_edi"/>
+        <field name="implied_ids" eval="[(4, ref('sales_team.group_sale_salesman'))]"/>
+        <field name="comment">Can configure Orderful trading partners and send EDI documents. Sales users can read EDI messages but cannot send them.</field>
+    </record>
+
+    <record id="dt_edi_message_company_rule" model="ir.rule">
+        <field name="name">EDI message multi-company</field>
+        <field name="model_id" ref="model_dt_edi_message"/>
+        <field name="domain_force">['|', ('company_id', '=', False), ('company_id', 'in', company_ids)]</field>
+    </record>
+    <record id="dt_edi_partner_company_rule" model="ir.rule">
+        <field name="name">EDI trading partner multi-company</field>
+        <field name="model_id" ref="model_dt_edi_partner"/>
+        <field name="domain_force">['|', ('company_id', '=', False), ('company_id', 'in', company_ids)]</field>
+    </record>
+    <record id="dt_edi_buyer_code_company_rule" model="ir.rule">
+        <field name="name">EDI buyer article multi-company</field>
+        <field name="model_id" ref="model_dt_edi_buyer_code"/>
+        <field name="domain_force">['|', ('company_id', '=', False), ('company_id', 'in', company_ids)]</field>
+    </record>
+</odoo>

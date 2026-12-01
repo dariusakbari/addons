@@ -1,0 +1,171 @@
+{
+  "id": "9000001",
+  "sender": {
+    "isaId": "NORTHWIND"
+  },
+  "receiver": {
+    "isaId": "MAPLECASE"
+  },
+  "type": {
+    "name": "850_PURCHASE_ORDER"
+  },
+  "stream": "TEST",
+  "createdAt": "2026-03-02T15:04:00.000Z",
+  "message": {
+    "transactionSets": [
+      {
+        "transactionSetHeader": [
+          {
+            "transactionSetIdentifierCode": "850",
+            "transactionSetControlNumber": "0001"
+          }
+        ],
+        "beginningSegmentForPurchaseOrder": [
+          {
+            "transactionSetPurposeCode": "00",
+            "purchaseOrderTypeCode": "SA",
+            "purchaseOrderNumber": "NW-PO-1001",
+            "date": "20260302"
+          }
+        ],
+        "referenceInformation": [
+          {
+            "referenceIdentificationQualifier": "DP",
+            "referenceIdentification": "14"
+          }
+        ],
+        "dateTimeReference": [
+          {
+            "dateTimeQualifier": "002",
+            "date": "20260312"
+          },
+          {
+            "dateTimeQualifier": "010",
+            "date": "20260308"
+          }
+        ],
+        "N1_loop": [
+          {
+            "partyIdentification": [
+              {
+                "entityIdentifierCode": "BT",
+                "name": "Northwind Markets"
+              }
+            ],
+            "partyLocation": [
+              {
+                "addressInformation": "500 Demo Street"
+              }
+            ],
+            "geographicLocation": [
+              {
+                "cityName": "Halifax",
+                "stateOrProvinceCode": "NS",
+                "postalCode": "B3H 0A0",
+                "countryCode": "CA"
+              }
+            ]
+          },
+          {
+            "partyIdentification": [
+              {
+                "entityIdentifierCode": "ST",
+                "name": "Northwind Store 0142",
+                "identificationCodeQualifier": "92",
+                "identificationCode": "0142"
+              }
+            ],
+            "partyLocation": [
+              {
+                "addressInformation": "42 Sample Road"
+              }
+            ],
+            "geographicLocation": [
+              {
+                "cityName": "Halifax",
+                "stateOrProvinceCode": "NS",
+                "postalCode": "B3H 1A1",
+                "countryCode": "CA"
+              }
+            ]
+          }
+        ],
+        "PO1_loop": [
+          {
+            "baselineItemData": [
+              {
+                "assignedIdentification": "1",
+                "quantity": "10",
+                "unitOrBasisForMeasurementCode": "CA",
+                "unitPrice": "24.00",
+                "productServiceIDQualifier": "BP",
+                "productServiceID": "NW-GRAN-12",
+                "productServiceIDQualifier1": "UP",
+                "productServiceID1": "990497300014",
+                "productServiceIDQualifier2": "UK",
+                "productServiceID2": "10990497300011"
+              }
+            ],
+            "PID_loop": [
+              {
+                "productItemDescription": [
+                  {
+                    "itemDescriptionTypeCode": "F",
+                    "description": "Maple Crunch Granola 12x500g"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "baselineItemData": [
+              {
+                "assignedIdentification": "2",
+                "quantity": "6",
+                "unitOrBasisForMeasurementCode": "CA",
+                "unitPrice": "18.00",
+                "productServiceIDQualifier": "BP",
+                "productServiceID": "NW-OAT-12",
+                "productServiceIDQualifier1": "UP",
+                "productServiceID1": "036000291452",
+                "productServiceIDQualifier2": "UK",
+                "productServiceID2": "1036000291451"
+              }
+            ],
+            "PID_loop": [
+              {
+                "productItemDescription": [
+                  {
+                    "itemDescriptionTypeCode": "F",
+                    "description": "River Oat Cookies 12x400g"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "CTT_loop": [
+          {
+            "transactionTotals": [
+              {
+                "numberOfLineItems": "2"
+              }
+            ]
+          }
+        ],
+        "transactionSetTrailer": [
+          {
+            "numberOfIncludedSegments": "17",
+            "transactionSetControlNumber": "0001"
+          }
+        ]
+      }
+    ]
+  },
+  "delivery": {
+    "href": "https://api.orderful.com/v3/deliveries/555001",
+    "approve": {
+      "href": "https://api.orderful.com/v3/deliveries/555001/approve"
+    }
+  }
+}
