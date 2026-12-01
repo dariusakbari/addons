@@ -34,6 +34,10 @@
                     <button name="action_retry" type="object" string="Retry"
                             groups="dt_edi_orderful.group_edi_manager"
                             invisible="state != 'error'"/>
+                    <button name="action_mark_unknown" type="object" string="Mark Unknown"
+                            groups="dt_edi_orderful.group_edi_manager"
+                            confirm="Mark this stuck send as Unknown? It will not be sent again until you Resolve or Force resend."
+                            invisible="direction != 'out' or state != 'sending'"/>
                     <button name="action_resolve_sent" type="object" string="Resolve: mark as sent"
                             groups="dt_edi_orderful.group_edi_manager"
                             confirm="Mark this document as sent without calling Orderful? Enter an Orderful transaction id on the document first if you have one."
@@ -44,7 +48,7 @@
                             invisible="direction != 'out' or state != 'unknown'"/>
                     <button name="action_rebuild" type="object" string="Rebuild"
                             groups="dt_edi_orderful.group_edi_manager"
-                            invisible="direction != 'out' or state not in ('draft', 'ready', 'error')"/>
+                            invisible="direction != 'out' or state not in ('draft', 'ready', 'error', 'rejected')"/>
                     <field name="state" widget="statusbar" statusbar_visible="draft,ready,sent,unknown,received,error,done"/>
                 </header>
                 <sheet>
@@ -71,8 +75,10 @@
                             <field name="invoice_id"/>
                         </group>
                     </group>
-                    <group string="Errors" invisible="not error_text">
-                        <field name="error_text" nolabel="1"/>
+                    <group string="Errors" invisible="not error_text and not prior_message_id">
+                        <field name="error_kind" invisible="not error_kind"/>
+                        <field name="prior_message_id" invisible="not prior_message_id"/>
+                        <field name="error_text" nolabel="1" invisible="not error_text"/>
                     </group>
                     <group string="Payload">
                         <field name="payload" nolabel="1" widget="text"/>

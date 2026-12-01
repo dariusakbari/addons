@@ -3,8 +3,10 @@ import json
 import re
 from datetime import datetime, timedelta
 
+from markupsafe import escape
+
 from odoo import _, api, fields, models
-from odoo.exceptions import UserError
+from odoo.exceptions import AccessError, UserError
 from odoo.tools.float_utils import float_compare
 
 from odoo.addons.dt_edi_orderful.services.client import OrderfulClient
@@ -90,6 +92,7 @@ class DtEdiMessageOutbound(models.Model):
             'sscc_mark': _sscc_from_transaction_set(transaction_set),
             'payload': json.dumps(body, indent=2),
             'error_text': '\n'.join(str(error) for error in fatal) if fatal else False,
+            'error_kind': 'build' if fatal else False,
             'delivery_state': 'none',
         }
         for field_name, record in links.items():
@@ -112,44 +115,106 @@ class DtEdiMessageOutbound(models.Model):
         for message in self:
             if message.direction != 'out':
                 raise UserError(_("Only an outbound document can be rebuilt."))
-            if message.state in ('sent', 'unknown', 'done') or message.orderful_transaction_id:
+            if message.state in ('sent', 'unknown', 'sending', 'done') or (
+                message.orderful_transaction_id and message.state != 'rejected'
+            ):
                 raise UserError(_(
                     "A document that was already sent, or whose send is uncertain, is not rebuilt."
                 ))
-            message._rebuild_payload()
+            try:
+                message._rebuild_payload()
+            except AccessError as err:
+                raise UserError(_(
+                    "This EDI document could not be rebuilt because the linked sales order, delivery, or invoice is not readable. %s",
+                    err,
+                )) from err
         return True
 
     def _rebuild_payload(self):
         self.ensure_one()
-        trading = self.trading_partner_id
-        if self.document_type == '855' and self.sale_order_id:
-            transaction_set, errors, po_number = self._compose_855(self.sale_order_id, trading)
-        elif self.document_type == '856' and self.picking_id:
+        safe = self.sudo()
+        trading = safe.trading_partner_id
+        old_control = safe.control_number
+        old_group = safe.group_control_number
+        old_tx = safe.orderful_transaction_id
+        prior = self.browse()
+        if self.state == 'rejected':
+            prior = self._keep_rejected_attempt()
+        if self.document_type == '855' and safe.sale_order_id:
+            transaction_set, errors, po_number = self._compose_855(safe.sale_order_id, trading)
+        elif self.document_type == '856' and safe.picking_id:
             transaction_set, errors, po_number = self._compose_856(
-                self.picking_id, self.sale_order_id, trading,
+                safe.picking_id, safe.sale_order_id, trading,
             )
-        elif self.document_type == '810' and self.invoice_id:
-            orders = self.invoice_id.invoice_line_ids.sale_line_ids.order_id
-            transaction_set, errors, po_number = self._compose_810(self.invoice_id, orders, trading)
+        elif self.document_type == '810' and safe.invoice_id:
+            orders = safe.invoice_id.invoice_line_ids.sale_line_ids.order_id
+            transaction_set, errors, po_number = self._compose_810(safe.invoice_id, orders, trading)
         else:
             raise UserError(_("This document is not linked to a record that can be rebuilt."))
         body, seal_errors, control, group_control = self._seal(trading, self.document_type, transaction_set)
         errors = list(errors) + list(seal_errors)
         fatal = [error for error in errors if not str(error).startswith('Warning:')]
         warnings = [str(error).split(':', 1)[1].strip() for error in errors if str(error).startswith('Warning:')]
-        self.write({
+        self._write_unlocked({
             'payload': json.dumps(body, indent=2),
             'control_number': control,
             'group_control_number': group_control,
             'sscc_mark': _sscc_from_transaction_set(transaction_set),
             'po_number': po_number or False,
             'state': 'error' if fatal else 'ready',
+            'error_kind': 'build' if fatal else False,
             'error_text': '\n'.join(str(error) for error in fatal) if fatal else False,
+            'ack_flag': False,
+            'orderful_transaction_id': False,
+            'sending_since': False,
+            'prior_message_id': prior.id if prior else self.prior_message_id.id,
         })
+        if prior:
+            self.message_post(body=escape(_(
+                "Rebuilt after rejection. Previous ST02 %(st)s and GS06 %(gs)s are kept on %(prior)s. This attempt uses ST02 %(new_st)s and GS06 %(new_gs)s.",
+                st=old_control or _('(none)'),
+                gs=old_group or _('(none)'),
+                prior=prior.display_name,
+                new_st=control,
+                new_gs=group_control,
+            )))
+            if old_tx:
+                prior.message_post(body=escape(_("Orderful transaction %s from the rejected attempt.") % old_tx))
         if warnings:
             self.message_post(body='\n'.join(warnings))
         if fatal:
             self.message_post(body='\n'.join(str(error) for error in fatal))
+
+    def _keep_rejected_attempt(self):
+        """Copy the rejected payload and control numbers, then free the live document."""
+        self.ensure_one()
+        safe = self.sudo()
+        old_tx = safe.orderful_transaction_id
+        if old_tx:
+            self._write_unlocked({'orderful_transaction_id': False})
+        return self.sudo().create({
+            'name': _("%s prior attempt") % (safe.name or _('EDI')),
+            'direction': 'out',
+            'document_type': safe.document_type,
+            'state': 'rejected',
+            'ack_flag': safe.ack_flag or 'rejected',
+            'partner_id': safe.partner_id.id,
+            'trading_partner_id': safe.trading_partner_id.id,
+            'company_id': safe.company_id.id,
+            'sale_order_id': safe.sale_order_id.id,
+            'picking_id': safe.picking_id.id,
+            'invoice_id': safe.invoice_id.id,
+            'po_number': safe.po_number,
+            'control_number': safe.control_number,
+            'group_control_number': safe.group_control_number,
+            'sscc_mark': safe.sscc_mark,
+            'payload': safe.payload,
+            'error_kind': safe.error_kind,
+            'error_text': safe.error_text,
+            'orderful_transaction_id': old_tx or False,
+            'related_message_id': self.id,
+            'delivery_state': 'none',
+        })
 
     @api.model
     def _seal(self, trading, code, transaction_set):

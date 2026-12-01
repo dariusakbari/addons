@@ -274,7 +274,7 @@ class DtEdiMessageInbound(models.Model):
         linked = self.browse()
         ambiguous = False
         for item in loops:
-            match, status = self._link_ack_loop(item['st02'], gs06)
+            match, status, mismatch = self._link_ack_loop(item['st02'], item.get('set_id'), gs06)
             code = (item.get('code') or ak9 or '').upper()
             if status == 'ambiguous':
                 ambiguous = True
@@ -284,13 +284,21 @@ class DtEdiMessageInbound(models.Model):
                 ))
                 continue
             if status != 'one':
+                ambiguous = True
                 notes.append(_(
-                    "AK2 %(st)s did not match an outbound document.",
+                    "AK2 %(st)s did not match an outbound document. It was not linked.",
                     st=item['st02'],
                 ))
                 continue
             if not linked:
                 linked = match
+            if mismatch:
+                notes.append(_(
+                    "AK1 group control %(got)s does not match GS06 %(expected)s on %(document)s. Linked on AK2 anyway.",
+                    got=gs06,
+                    expected=match.group_control_number,
+                    document=match.display_name,
+                ))
             self._apply_ack_code(match, code, item['st02'])
             notes.append(_(
                 "AK2 %(st)s %(code)s linked to %(document)s.",
@@ -311,32 +319,43 @@ class DtEdiMessageInbound(models.Model):
             "997 was stored with no AK2 transaction-set response."
         )))
 
-    def _link_ack_loop(self, st02, gs06):
-        """Return ``(message, status)``. Status is one, none, or ambiguous."""
+    def _link_ack_loop(self, st02, set_id, gs06):
+        """Return ``(message, status, ak1_mismatch)``.
+
+        A match is one outbound document with this transaction-set id and ST02.
+        AK1 is not required for the link. Zero or several matches are not linked.
+        """
         if not st02:
-            return self.browse(), 'none'
+            return self.browse(), 'none', False
         matches = self.search([
             ('id', '!=', self.id),
             ('direction', '=', 'out'),
             ('trading_partner_id', '=', self.trading_partner_id.id),
             ('control_number', '=', st02),
         ])
-        if gs06:
-            checked = matches.filtered(
-                lambda message: not message.group_control_number or message.group_control_number == gs06
-            )
-            if matches and not checked:
-                return self.browse(), 'none'
-            matches = checked
-        if len(matches) > 1:
-            return self.browse(), 'ambiguous'
-        if len(matches) == 1:
-            return matches, 'one'
-        return self.browse(), 'none'
+        if set_id:
+            typed = matches.filtered(lambda message: message.document_type == set_id)
+            matches = typed
+        if len(matches) != 1:
+            return self.browse(), 'ambiguous' if len(matches) > 1 else 'none', False
+        match = matches
+        mismatch = bool(
+            gs06 and match.group_control_number and match.group_control_number != gs06
+        )
+        return match, 'one', mismatch
 
     def _apply_ack_code(self, message, code, st02):
         """R rejects the outbound document. E and P warn. A is recorded on the chatter."""
         code = (code or '').upper()
+        if code == 'R' and message.state in ('draft', 'ready'):
+            message._write_unlocked({'ack_flag': 'rejected'})
+            message.message_post(body=escape(_(
+                "997 code R for ST02 %(st)s was not applied. %(document)s was never sent, so it stays %(state)s.",
+                st=st02,
+                document=message.display_name,
+                state=message.state,
+            )))
+            return
         if code == 'R':
             message._write_unlocked({'state': 'rejected', 'ack_flag': 'rejected'})
             summary = _("EDI 997 rejected %s") % message.display_name
@@ -380,7 +399,9 @@ class DtEdiMessageInbound(models.Model):
                 linked.display_name,
             )))
         else:
-            self.message_post(body=escape(_("864 text message stored. It was not imported as an order.")))
+            self.message_post(body=escape(_(
+                "864 text message stored. No reference matched an outbound document, so it was left unlinked."
+            )))
 
     def _link_864(self, payload):
         refs = _reference_values(payload)
@@ -732,9 +753,10 @@ def _ack_responses(payload):
             response = _first_dict(loop.get('transactionSetResponseHeader'))
             ack = _first_dict(loop.get('transactionSetResponseTrailer'))
             st02 = str(response.get('transactionSetControlNumber') or '').strip()
+            set_id = str(response.get('transactionSetIdentifierCode') or '').strip()
             code = str(ack.get('transactionSetAcknowledgmentCode') or '').strip()
             if st02:
-                loops.append({'st02': st02, 'code': code})
+                loops.append({'st02': st02, 'set_id': set_id, 'code': code})
     return gs06, ak9, loops
 
 
@@ -753,7 +775,9 @@ def _reference_values(payload):
     def walk(node):
         if isinstance(node, dict):
             for key, value in node.items():
-                if key in ('referenceIdentification', 'purchaseOrderNumber', 'transactionSetControlNumber') and value:
+                if key == 'transactionSetControlNumber':
+                    continue
+                if key in ('referenceIdentification', 'purchaseOrderNumber', 'shipmentIdentification', 'invoiceNumber') and value:
                     text = str(value).strip()
                     if text and text not in found:
                         found.append(text)

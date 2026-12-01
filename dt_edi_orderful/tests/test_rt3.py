@@ -109,7 +109,7 @@ class TestLiveRoundThree(OrderfulCase):
                 'AK2_loop': [
                     {
                         'transactionSetResponseHeader': [{
-                            'transactionSetIdentifierCode': '856',
+                            'transactionSetIdentifierCode': '855',
                             'transactionSetControlNumber': '1001',
                         }],
                         'transactionSetResponseTrailer': [{'transactionSetAcknowledgmentCode': 'R'}],
@@ -338,7 +338,7 @@ class TestLiveRoundThree(OrderfulCase):
         picking.move_ids.write({'quantity': 1, 'picked': True})
         picking.move_line_ids.write({'lot_id': lot.id, 'quantity': 1})
         picking.date_done = datetime.now()
-        picking.with_context(skip_backorder=True).button_validate()
+        picking.with_context(skip_backorder=True, skip_expired=True).button_validate()
         self.trading.include_lot_expiry = True
         self.trading.expired_lot_policy = 'block'
         message = self.env['dt.edi.message'].search([

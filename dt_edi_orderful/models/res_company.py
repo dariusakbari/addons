@@ -41,15 +41,17 @@ class ResCompany(models.Model):
         """
         self.ensure_one()
         sequence = self.env['ir.sequence'].sudo().search([('code', '=', 'dt.edi.sscc')], limit=1)
+        highest = self._dt_edi_max_sscc_serial()
         if not sequence:
-            nxt = self._dt_edi_max_sscc_serial() + 1
             sequence = self.env['ir.sequence'].sudo().create({
                 'name': 'EDI SSCC serial',
                 'code': 'dt.edi.sscc',
                 'padding': 1,
-                'number_next': nxt,
+                'number_next': highest + 1,
                 'company_id': False,
             })
+        elif sequence.number_next_actual <= highest:
+            sequence.number_next_actual = highest + 1
         return sequence.next_by_id()
 
     def _dt_edi_max_sscc_serial(self):

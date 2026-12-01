@@ -65,8 +65,8 @@ class TestLiveSendReview(OrderfulCase):
             ('refused', ConnectionRefusedError('connection refused')),
             ('connect-timeout', socket.timeout('connect timed out')),
         ]
-        for name, exc in retryable:
-            message = self._ready_855('NW-PO-E-%s' % name)
+        for index, (name, exc) in enumerate(retryable):
+            message = self._ready_855('NW-E-%s' % index)
             with self._http(self._raise(exc)):
                 message.with_context(dt_edi_allow_http=True).action_send()
             self.assertEqual(message.state, 'error', name)

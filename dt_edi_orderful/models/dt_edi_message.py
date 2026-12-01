@@ -2,6 +2,7 @@
 import json
 import logging
 import re
+from datetime import timedelta
 
 import psycopg2
 
@@ -105,6 +106,26 @@ class DtEdiMessage(models.Model):
         index=True,
     )
     error_text = fields.Text(string="Errors", tracking=True)
+    error_kind = fields.Selection(
+        [
+            ('build', 'Build or validation'),
+            ('transport', 'Transport'),
+        ],
+        string="Error kind",
+        copy=False,
+        help="Build errors must be fixed before a send. Transport errors are from the Orderful call.",
+    )
+    sending_since = fields.Datetime(
+        string="Sending since",
+        copy=False,
+        help="When the document entered Sending. A stuck send is marked Unknown after the configured number of minutes.",
+    )
+    prior_message_id = fields.Many2one(
+        'dt.edi.message',
+        string="Prior attempt",
+        copy=False,
+        help="The previous payload and control numbers, kept when a rejected document is rebuilt.",
+    )
     payload = fields.Text(string="Payload")
     orderful_transaction_id = fields.Char(string="Orderful transaction ID", index=True, copy=False)
     related_message_id = fields.Many2one(
@@ -285,13 +306,13 @@ class DtEdiMessage(models.Model):
             return
         raise AccessError(_("Only an EDI manager can send, fetch, or change EDI transmissions."))
 
-    def _set_error(self, errors):
+    def _set_error(self, errors, kind='build'):
         if isinstance(errors, str):
             lines = [errors]
         else:
             lines = [str(error) for error in errors if error]
         text = '\n'.join(lines)
-        self.write({'state': 'error', 'error_text': text})
+        self._write_unlocked({'state': 'error', 'error_text': text, 'error_kind': kind})
         body = Markup('<br/>').join(escape(line) for line in lines) if lines else ''
         if body:
             self.message_post(body=body)
@@ -345,8 +366,13 @@ class DtEdiMessage(models.Model):
         if force:
             if self.state == 'sending':
                 raise UserError(_("This document is already being sent."))
-            if self.state not in ('sent', 'unknown', 'done', 'rejected'):
-                raise UserError(_("Force resend is only for a sent, rejected, or uncertain outbound document."))
+            if self.state == 'rejected':
+                raise UserError(_(
+                    "A rejected document has to be rebuilt so it gets a new control number. "
+                    "Force resend would send the rejected payload again."
+                ))
+            if self.state not in ('sent', 'unknown', 'done'):
+                raise UserError(_("Force resend is only for a sent or uncertain outbound document."))
         else:
             if self.state == 'sending':
                 raise UserError(_("This document is already being sent."))
@@ -390,6 +416,7 @@ class DtEdiMessage(models.Model):
             self.message_post(body=escape(note))
             return ('warning', _('Already sent'), note)
         body = self._prepare_send()
+        self._refuse_build_errors()
         if not self._claim_for_send(('ready', 'error')):
             raise UserError(_("This document is already being sent."))
         return self._post_prepared(body)
@@ -411,7 +438,8 @@ class DtEdiMessage(models.Model):
                 cr.execute(
                     """UPDATE dt_edi_message
                           SET state = 'sending',
-                              error_text = %s
+                              error_text = %s,
+                              sending_since = (NOW() AT TIME ZONE 'UTC')
                         WHERE id = %s
                           AND state IN %s
                     RETURNING id""",
@@ -450,6 +478,7 @@ class DtEdiMessage(models.Model):
         self._write_unlocked({
             'state': 'sending',
             'error_text': _("A send to Orderful has started."),
+            'sending_since': fields.Datetime.now(),
         })
         return True
 
@@ -480,16 +509,70 @@ class DtEdiMessage(models.Model):
             'state': 'sent',
             'orderful_transaction_id': transaction_id,
             'error_text': False,
+            'error_kind': False,
+            'sending_since': False,
         }, chatter=_("Sent to Orderful as transaction %s.") % transaction_id)
         return None
 
     def _finish_unknown(self, text):
-        self._durable_write({'state': 'unknown', 'error_text': text}, chatter=text)
+        self._durable_write({
+            'state': 'unknown',
+            'error_text': text,
+            'error_kind': 'transport',
+            'sending_since': False,
+        }, chatter=text)
         return ('warning', _('Send uncertain'), text)
 
     def _finish_error(self, text):
-        self._durable_write({'state': 'error', 'error_text': text}, chatter=text)
+        self._durable_write({
+            'state': 'error',
+            'error_text': text,
+            'error_kind': 'transport',
+            'sending_since': False,
+        }, chatter=text)
         return ('danger', _('Orderful send failed'), text)
+
+    def _refuse_build_errors(self):
+        """Re-check the payload before a POST. A build error never reaches Orderful."""
+        self.ensure_one()
+        errors = self._collect_build_errors()
+        if not errors:
+            return
+        text = '\n'.join(str(error) for error in errors)
+        self._durable_write({
+            'state': 'error',
+            'error_kind': 'build',
+            'error_text': text,
+            'sending_since': False,
+        }, chatter=text)
+        raise UserError(_(
+            "This document was not sent. Fix the build errors first.\n%s",
+            text,
+        ))
+
+    def _collect_build_errors(self):
+        """Return fatal build errors for the linked business document."""
+        self.ensure_one()
+        safe = self.sudo()
+        trading = safe.trading_partner_id
+        try:
+            if self.document_type == '855' and safe.sale_order_id:
+                _transaction_set, errors, _po = safe._compose_855(safe.sale_order_id, trading)
+            elif self.document_type == '856' and safe.picking_id:
+                _transaction_set, errors, _po = safe._compose_856(
+                    safe.picking_id, safe.sale_order_id, trading,
+                )
+            elif self.document_type == '810' and safe.invoice_id:
+                orders = safe.invoice_id.invoice_line_ids.sale_line_ids.order_id
+                _transaction_set, errors, _po = safe._compose_810(safe.invoice_id, orders, trading)
+            else:
+                return []
+        except AccessError as err:
+            raise UserError(_(
+                "This EDI document was not sent because the linked sales order, delivery, or invoice is not readable. %s",
+                err,
+            )) from err
+        return [error for error in errors if not str(error).startswith('Warning:')]
 
     def action_resend(self):
         """Resend a document that is still ready or in error. Sent and unknown documents need Force resend."""
@@ -501,8 +584,9 @@ class DtEdiMessage(models.Model):
         notice = None
         for message in self:
             body = message._prepare_send(force=True)
+            message._refuse_build_errors()
             old = message.orderful_transaction_id or _('(none)')
-            if not message._claim_for_send(('sent', 'unknown', 'done', 'rejected')):
+            if not message._claim_for_send(('sent', 'unknown', 'done')):
                 raise UserError(_("This document is already being sent."))
             message._durable_write({
                 'orderful_transaction_id': False,
@@ -537,6 +621,60 @@ class DtEdiMessage(models.Model):
         if len(self) == 1 and notice:
             return self._send_notice(notice)
         return True
+
+    def action_mark_unknown(self):
+        """Move a stuck Sending document to Unknown. It is not sent again."""
+        self._check_edi_manager()
+        for message in self:
+            if message.direction != 'out' or message.state != 'sending':
+                raise UserError(_("Only a document stuck in Sending can be marked Unknown."))
+            message._durable_write({
+                'state': 'unknown',
+                'error_kind': 'transport',
+                'sending_since': False,
+                'error_text': _(
+                    "Marked Unknown by %(user)s. The previous send may have reached Orderful. It was not sent again.",
+                    user=self.env.user.display_name,
+                ),
+            }, chatter=_(
+                "Marked Unknown by %(user)s. The previous send may have reached Orderful. It was not sent again.",
+                user=self.env.user.display_name,
+            ))
+        return True
+
+    @api.model
+    def _recover_stuck_sending(self):
+        """Move Sending documents older than the configured minutes to Unknown.
+
+        Nothing is sent again. Unknown still needs Resolve or Force resend.
+        """
+        raw = self.env['ir.config_parameter'].sudo().get_param('dt_edi_orderful.sending_timeout_minutes')
+        try:
+            minutes = int(raw) if raw not in (False, None, '') else 10
+        except (TypeError, ValueError):
+            minutes = 10
+        if minutes < 1:
+            minutes = 10
+        deadline = fields.Datetime.now() - timedelta(minutes=minutes)
+        stuck = self.sudo().search([
+            ('state', '=', 'sending'),
+            ('sending_since', '!=', False),
+            ('sending_since', '<', deadline),
+        ])
+        for message in stuck:
+            message._durable_write({
+                'state': 'unknown',
+                'error_kind': 'transport',
+                'sending_since': False,
+                'error_text': _(
+                    "This send was left in Sending for more than %(minutes)s minutes and was marked Unknown. It was not sent again.",
+                    minutes=minutes,
+                ),
+            }, chatter=_(
+                "This send was left in Sending for more than %(minutes)s minutes and was marked Unknown. It was not sent again.",
+                minutes=minutes,
+            ))
+        return stuck
 
     def action_resolve_sent(self):
         """Mark an uncertain document as sent without calling Orderful.
@@ -598,6 +736,7 @@ class DtEdiMessage(models.Model):
     def cron_fetch_inbound_850(self):
         """Pull the Orderful poller bucket. Callable by the cron user or an EDI manager only."""
         self._check_edi_manager()
+        self._recover_stuck_sending()
         client = OrderfulClient(self.env)
         transactions = client.fetch_inbound()
         for transaction in transactions:
