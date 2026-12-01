@@ -7,7 +7,9 @@ from markupsafe import Markup, escape
 from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, UserError
 
-from odoo.addons.dt_edi_orderful.services.client import OrderfulClient
+from odoo.addons.dt_edi_orderful.services.client import OrderfulClient, OrderfulUncertain
+
+_LOCKED_STATES = ('sent', 'done', 'unknown')
 
 _logger = logging.getLogger(__name__)
 
@@ -43,6 +45,7 @@ class DtEdiMessage(models.Model):
             ('draft', 'Draft'),
             ('ready', 'Ready'),
             ('sent', 'Sent'),
+            ('unknown', 'Unknown'),
             ('received', 'Received'),
             ('error', 'Error'),
             ('done', 'Done'),
@@ -92,6 +95,17 @@ class DtEdiMessage(models.Model):
         'This Orderful transaction is already stored.',
     )
 
+    def write(self, vals):
+        target = vals.get('state')
+        if target in ('draft', 'ready', 'received', 'error') and not self.env.context.get('dt_edi_force_resend'):
+            locked = self.filtered(lambda message: message.state in _LOCKED_STATES)
+            if locked:
+                raise UserError(_(
+                    "A sent or uncertain EDI document cannot be moved back to %(state)s. Use Force resend.",
+                    state=target,
+                ))
+        return super().write(vals)
+
     @api.model_create_multi
     def create(self, vals_list):
         for vals in vals_list:
@@ -116,38 +130,56 @@ class DtEdiMessage(models.Model):
         if body:
             self.message_post(body=body)
 
+    def _send_notice(self, notice):
+        """Show a send result without raising.
+
+        A UserError would roll back the request, including the Error or Unknown
+        state just written, and a timed-out POST could then be sent again.
+        """
+        level, title, text = notice
+        return {
+            'type': 'ir.actions.client',
+            'tag': 'display_notification',
+            'params': {
+                'title': title,
+                'message': text,
+                'type': level,
+                'sticky': level == 'danger',
+            },
+        }
+
     def action_send(self):
         """Send ready outbound documents. Blocked in Test mode. Idempotent once an Orderful id is stored."""
         self._check_edi_manager()
-        notifications = []
+        notice = None
         for message in self:
             notice = message._send_one()
-            if notice:
-                notifications.append(notice)
-        if len(self) == 1 and notifications:
-            return {
-                'type': 'ir.actions.client',
-                'tag': 'display_notification',
-                'params': {
-                    'title': _('Already sent'),
-                    'message': notifications[0],
-                    'type': 'warning',
-                    'sticky': False,
-                },
-            }
+        if len(self) == 1 and notice:
+            return self._send_notice(notice)
         return True
 
     def _send_one(self):
+        """Send one document.
+
+        Returns None after a successful POST. Returns ``(level, title, text)``
+        when the result must stay on the message: a network failure is Error,
+        and a POST timeout is Unknown. Those results are not raised, so the
+        state is kept when the caller commits.
+        """
         self.ensure_one()
         self._check_edi_manager()
         if self.direction != 'out':
             raise UserError(_("Only outbound documents can be sent."))
         self.env.cr.execute('SELECT id FROM dt_edi_message WHERE id = %s FOR UPDATE', [self.id])
         self.invalidate_recordset()
+        if self.state == 'unknown':
+            raise UserError(_(
+                "The previous send may have reached Orderful. Use Force resend, which is logged, instead of sending again."
+            ))
         if self.orderful_transaction_id and self.state == 'sent':
             note = _("Orderful transaction %s was not sent again.") % self.orderful_transaction_id
             self.message_post(body=escape(note))
-            return note
+            return ('warning', _('Already sent'), note)
         if self.state not in ('ready', 'error'):
             raise UserError(_("Only a ready or failed outbound document can be sent."))
         trading = self.trading_partner_id
@@ -164,37 +196,70 @@ class DtEdiMessage(models.Model):
         try:
             body = json.loads(self.payload)
         except json.JSONDecodeError as err:
-            self._set_error(_("The payload is not valid JSON: %s") % err)
-            raise UserError(self.error_text) from err
+            text = _("The payload is not valid JSON: %s") % err
+            self._set_error(text)
+            return ('danger', _('Orderful send failed'), text)
         try:
             transaction_id = client.create_transaction(body, message=self)
+        except OrderfulUncertain as err:
+            self.write({'state': 'unknown', 'error_text': str(err)})
+            self.message_post(body=escape(str(err)))
+            return ('warning', _('Send uncertain'), str(err))
         except UserError as err:
             if client.test_mode():
                 raise
             self._set_error(str(err))
-            raise
+            return ('danger', _('Orderful send failed'), str(err))
+        except Exception as err:
+            text = _("Could not reach Orderful: %s") % err
+            self._set_error(text)
+            return ('danger', _('Orderful send failed'), text)
         self.write({
             'state': 'sent',
             'orderful_transaction_id': transaction_id,
             'error_text': False,
         })
         self.message_post(body=escape(_("Sent to Orderful as transaction %s.") % transaction_id))
-        return False
+        return None
 
     def action_resend(self):
-        """Resend is the same action as Send. A stored Orderful id is never posted twice."""
+        """Resend a document that is still ready or in error. Sent and unknown documents need Force resend."""
         return self.action_send()
+
+    def action_force_resend(self):
+        """Send again after an explicit confirmation. The confirmation is posted on the chatter."""
+        self._check_edi_manager()
+        notice = None
+        for message in self:
+            if message.direction != 'out' or message.state not in _LOCKED_STATES:
+                raise UserError(_("Force resend is only for a sent or uncertain outbound document."))
+            message.message_post(body=escape(_(
+                "Force resend confirmed by %(user)s. Orderful does not offer a dedupe lookup, so this can create a second transaction if the previous send arrived.",
+                user=self.env.user.display_name,
+            )))
+            message.with_context(dt_edi_force_resend=True).write({'state': 'ready', 'error_text': False})
+            notice = message._send_one()
+        if len(self) == 1 and notice:
+            return self._send_notice(notice)
+        return True
 
     def action_retry(self):
         """Retry a failed inbound import locally, or retry a failed outbound send."""
         self._check_edi_manager()
+        notice = None
         for message in self:
             if message.direction == 'in' and message.document_type == '850':
                 message._process_850()
             elif message.direction == 'out':
-                message._send_one()
+                if message.state == 'unknown':
+                    raise UserError(_(
+                        "The previous send may have reached Orderful. Use Force resend, which is logged, instead of retrying."
+                    ))
+                notice = message._send_one()
             else:
                 raise UserError(_("This document cannot be retried."))
+        if len(self) == 1 and notice:
+            return self._send_notice(notice)
         return True
 
     @api.model
@@ -214,15 +279,12 @@ class DtEdiMessage(models.Model):
 
     @api.model
     def cron_fetch_inbound_850(self):
-        """Pull the Orderful poller bucket. The scheduled action is created inactive."""
+        """Pull the Orderful poller bucket. Callable by the cron user or an EDI manager only."""
+        self._check_edi_manager()
         client = OrderfulClient(self.env)
         transactions = client.fetch_inbound()
         for transaction in transactions:
-            try:
-                with self.env.cr.savepoint():
-                    self._ingest_inbound_transaction(transaction, client)
-            except Exception:
-                _logger.exception("Orderful inbound transaction could not be stored")
+            self._ingest_inbound_transaction(transaction, client)
         return True
 
     def _dt_edi_auto_send(self):
@@ -243,8 +305,15 @@ class DtEdiMessage(models.Model):
             )))
             return False
         try:
-            self._send_one()
-        except UserError as err:
-            self.message_post(body=escape(str(err)))
+            notice = self._send_one()
+        except Exception as err:
+            # The message was created before the send. Keep it even when the
+            # HTTP call fails, including when the caller is inside a savepoint.
+            if self.state == 'ready':
+                self._set_error(_("Automatic send failed: %s") % err)
+            elif not self.error_text:
+                self.message_post(body=escape(str(err)))
+            return False
+        if notice or self.state in ('error', 'unknown'):
             return False
         return True

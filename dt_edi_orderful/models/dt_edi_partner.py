@@ -244,9 +244,11 @@ class DtEdiPartner(models.Model):
             name = (record.edi_timezone or '').strip()
             if not name:
                 continue
+            if '..' in name or name.startswith(('/', '.')) or not all(part and part not in ('.', '..') for part in name.split('/')):
+                raise ValidationError(_("EDI timezone %s is not a known IANA timezone.", name))
             try:
                 ZoneInfo(name)
-            except ZoneInfoNotFoundError:
+            except (ZoneInfoNotFoundError, ValueError, OSError):
                 raise ValidationError(_("EDI timezone %s is not a known IANA timezone.", name)) from None
 
     @api.constrains('price_decimal_places')
@@ -431,7 +433,7 @@ class DtEdiPartner(models.Model):
         return products[:1], matched_uom, False
 
     def _match_ship_to(self, party):
-        """Return the child contact for one ship-to party, or an empty recordset.
+        """Return ``(partner, ambiguous)``.
 
         ``_match_ship_to_extra`` is the hook for a rule the guide adds later,
         such as matching on name and address. It returns an empty recordset.
@@ -441,23 +443,25 @@ class DtEdiPartner(models.Model):
         qualifier = (party.get('qualifier') or '').strip()
         if qualifier and qualifier != self.ship_to_id_qualifier:
             code = ''
-        partner = self._match_ship_to_by_code(code) if code else self.env['res.partner']
-        if not partner:
-            partner = self._match_ship_to_extra(party)
-        return partner
+        if not code:
+            return self._match_ship_to_extra(party), False
+        matches = self._ship_to_matches(code)
+        if len(matches) > 1:
+            return self.env['res.partner'], True
+        if len(matches) == 1:
+            return matches, False
+        return self._match_ship_to_extra(party), False
 
-    def _match_ship_to_by_code(self, code):
+    def _ship_to_matches(self, code):
         self.ensure_one()
         candidates = self.env['res.partner'].search([
             ('id', 'child_of', self.partner_id.id),
         ])
         if self.ship_to_match == 'gln':
-            matches = candidates.filtered(lambda partner: code in self._partner_glns(partner))
-        elif self.ship_to_match == 'store_number':
-            matches = candidates.filtered(lambda partner: (partner.dt_edi_store_number or '').strip() == code)
-        else:
-            matches = candidates.filtered(lambda partner: (partner.ref or '').strip() == code)
-        return matches[:1]
+            return candidates.filtered(lambda partner: code in self._partner_glns(partner))
+        if self.ship_to_match == 'store_number':
+            return candidates.filtered(lambda partner: (partner.dt_edi_store_number or '').strip() == code)
+        return candidates.filtered(lambda partner: (partner.ref or '').strip() == code)
 
     def _partner_glns(self, partner):
         """Odoo's GLN when that field is installed, then this module's EDI GLN."""
@@ -537,7 +541,10 @@ class DtEdiPartner(models.Model):
 
     def _price_places(self):
         self.ensure_one()
-        return self.price_decimal_places or 2
+        places = self.price_decimal_places
+        if places is False or places is None:
+            return 2
+        return int(places)
 
     def _prices_match(self, expected, given, currency):
         self.ensure_one()

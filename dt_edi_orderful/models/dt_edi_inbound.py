@@ -1,11 +1,15 @@
 # License OPL-1. See the module manifest license key.
 import json
+import logging
+import math
 
 from markupsafe import escape
 
 from odoo import _, fields, models
 from odoo.exceptions import UserError
 from odoo.tools.float_utils import float_compare
+
+_logger = logging.getLogger(__name__)
 
 from odoo.addons.dt_edi_orderful.services.client import OrderfulClient
 from odoo.addons.dt_edi_orderful.tools.errors import EdiMappingError
@@ -27,56 +31,119 @@ class DtEdiMessageInbound(models.Model):
     _inherit = 'dt.edi.message'
 
     def _ingest_inbound_transaction(self, transaction, client):
-        orderful_id = str(transaction.get('id') or '').strip()
+        """Store the raw transaction, then map it.
+
+        Retrieval is confirmed once the raw JSON is stored, including when
+        mapping fails. Orderful then stops redelivering it, and the message
+        can be retried locally. If the raw row itself cannot be stored, it is
+        not confirmed and the poller will offer it again.
+        """
+        orderful_id = str(transaction.get('id') or '').strip() if isinstance(transaction, dict) else ''
         if orderful_id:
             existing = self.search([('orderful_transaction_id', '=', orderful_id)], limit=1)
             if existing:
                 existing._confirm_retrieval(transaction, client)
                 return existing
-        code, source_type = describe_document(transaction)
+        try:
+            with self.env.cr.savepoint():
+                message = self._store_inbound_transaction(transaction)
+        except Exception:
+            _logger.exception("Orderful inbound transaction could not be stored")
+            return self.browse()
+        try:
+            with self.env.cr.savepoint():
+                message._route_stored_inbound()
+        except Exception as err:
+            _logger.exception("Orderful inbound transaction %s could not be mapped", message.id)
+            message._set_error(_("Inbound mapping failed: %s") % err)
+        try:
+            message._confirm_retrieval(transaction, client)
+        except Exception as err:
+            _logger.exception("Orderful retrieval confirmation failed for %s", message.id)
+            message.delivery_state = 'failed'
+            message.message_post(body=escape(str(err)))
+        return message
+
+    def _trading_partners_for_sender(self, isa_id):
+        """Trading partners for this ISA id in the user's allowed companies."""
+        if not isa_id:
+            return self.env['dt.edi.partner']
+        companies = self.env.user.company_ids
+        if not companies:
+            companies = self.env.company
+        return self.env['dt.edi.partner'].search([
+            ('orderful_isa_id', '=', isa_id),
+            ('company_id', 'in', companies.ids),
+        ])
+
+    def _store_inbound_transaction(self, transaction):
+        code, source_type = describe_document(transaction if isinstance(transaction, dict) else {})
         sender = ''
-        if isinstance(transaction.get('sender'), dict):
+        if isinstance(transaction, dict) and isinstance(transaction.get('sender'), dict):
             sender = str(transaction['sender'].get('isaId') or '').strip()
-        trading = self.env['dt.edi.partner']
-        if sender:
-            trading = trading.search([
-                ('orderful_isa_id', '=', sender),
-                ('company_id', 'in', [self.env.company.id, False]),
-            ], limit=1)
-        delivery = transaction.get('delivery') if isinstance(transaction.get('delivery'), dict) else {}
+        partners = self._trading_partners_for_sender(sender)
+        trading = partners[:1]
+        delivery = transaction.get('delivery') if isinstance(transaction, dict) and isinstance(transaction.get('delivery'), dict) else {}
         delivery_href = str(delivery.get('href') or '')
         delivery_id = delivery_href.rstrip('/').split('/')[-1] if '/deliver' in delivery_href else ''
-        message = self.sudo().create({
+        orderful_id = str(transaction.get('id') or '').strip() if isinstance(transaction, dict) else ''
+        company = trading.company_id if len(partners) == 1 and trading.company_id else self.env.company
+        return self.sudo().create({
             'direction': 'in',
             'document_type': code if code in _KNOWN_DOCUMENT_TYPES else 'other',
             'source_document_type': source_type or code or False,
             'state': 'received',
-            'partner_id': trading.partner_id.id if trading else False,
-            'trading_partner_id': trading.id if trading else False,
-            'company_id': trading.company_id.id if trading and trading.company_id else self.env.company.id,
-            'payload': json.dumps(transaction, indent=2),
+            'partner_id': trading.partner_id.id if len(partners) == 1 else False,
+            'trading_partner_id': trading.id if len(partners) == 1 else False,
+            'company_id': company.id,
+            'payload': json.dumps(transaction, indent=2) if isinstance(transaction, dict) else str(transaction),
             'orderful_transaction_id': orderful_id or False,
             'orderful_delivery_id': delivery_id or False,
             'delivery_state': 'pending',
         })
+
+    def _route_stored_inbound(self):
+        self.ensure_one()
+        code, source_type = describe_document(json.loads(self.payload or '{}'))
         if code != '850':
             if source_type or code:
-                label = source_type or code
+                self._set_error(_(
+                    "Unsupported type %(label)s. Only inbound 850 purchase orders are imported.",
+                    label=source_type or code,
+                ))
             else:
-                label = _("the payload is not an Orderful X12 transaction")
-            message._set_error(_(
-                "Unsupported type %(label)s. Only inbound 850 purchase orders are imported.",
-                label=label,
+                self._set_error(_(
+                    "Unsupported document. The payload is not an Orderful X12 transaction. "
+                    "Only inbound 850 purchase orders are imported."
+                ))
+            return
+        sender = ''
+        try:
+            payload = json.loads(self.payload or '{}')
+        except json.JSONDecodeError:
+            payload = {}
+        if isinstance(payload.get('sender'), dict):
+            sender = str(payload['sender'].get('isaId') or '').strip()
+        partners = self._trading_partners_for_sender(sender)
+        if len(partners) > 1:
+            self._set_error(_(
+                "Orderful sender %(sender)s matches more than one trading partner. No sales order was created.",
+                sender=sender or _("(missing)"),
             ))
-        elif not trading:
-            message._set_error(_(
+            return
+        if not partners:
+            self._set_error(_(
                 "No trading partner is configured for Orderful sender %(sender)s.",
                 sender=sender or _("(missing)"),
             ))
-        else:
-            message._process_850()
-        message._confirm_retrieval(transaction, client)
-        return message
+            return
+        trading = partners
+        self.write({
+            'trading_partner_id': trading.id,
+            'partner_id': trading.partner_id.id,
+            'company_id': trading.company_id.id or self.company_id.id,
+        })
+        self._process_850()
 
     def _confirm_retrieval(self, transaction, client=None):
         """Tell Orderful the transaction was stored. Skipped entirely while Test mode is on."""
@@ -103,6 +170,16 @@ class DtEdiMessageInbound(models.Model):
     def _process_850(self):
         """Create one draft sales order, or record every mapping error and create nothing."""
         self.ensure_one()
+        if self.payload and '\x00' in self.payload:
+            self._set_error(_("The payload contains NUL bytes and was not imported."))
+            return False
+        try:
+            parsed = json.loads(self.payload or '{}')
+        except json.JSONDecodeError:
+            parsed = {}
+        if _json_has_nul(parsed):
+            self._set_error(_("The payload contains NUL bytes and was not imported."))
+            return False
         po_number = self._peek_po_number()
         if po_number:
             self.po_number = po_number
@@ -172,12 +249,19 @@ class DtEdiMessageInbound(models.Model):
         if not ship_parties:
             errors.append(_("The 850 has no ship-to party (N1 ST)."))
         else:
-            ship_to = trading._match_ship_to(ship_parties[0])
-            if not ship_to:
-                shown = ship_parties[0]['code'] or ship_parties[0]['name'] or _("(no identifier)")
+            ship_to, ambiguous = trading._match_ship_to(ship_parties[0])
+            shown = ship_parties[0]['code'] or ship_parties[0]['name'] or _("(no identifier)")
+            method_label = dict(trading._fields['ship_to_match'].selection).get(trading.ship_to_match)
+            if ambiguous:
+                errors.append(_(
+                    "More than one ship-to matches %(method)s %(code)s. No sales order was created.",
+                    method=method_label,
+                    code=shown,
+                ))
+            elif not ship_to:
                 errors.append(_(
                     "Ship-to was not matched using %(method)s for %(code)s (qualifier %(qualifier)s).",
-                    method=dict(trading._fields['ship_to_match'].selection).get(trading.ship_to_match),
+                    method=method_label,
                     code=shown,
                     qualifier=ship_parties[0]['qualifier'] or _("(none)"),
                 ))
@@ -192,8 +276,17 @@ class DtEdiMessageInbound(models.Model):
         loops = transaction_set.get('PO1_loop') or []
         if not isinstance(loops, list) or not loops:
             errors.append(_("The 850 has no purchase order lines."))
-        for index, loop in enumerate(loops if isinstance(loops, list) else [], start=1):
-            baseline = first_dict(loop.get('baselineItemData'))
+            loops = []
+        for index, loop in enumerate(loops, start=1):
+            if not isinstance(loop, dict):
+                errors.append(_("Line %s: the item segment is not valid.", index))
+                continue
+            baseline = loop.get('baselineItemData')
+            if isinstance(baseline, list):
+                baseline = first_dict(baseline)
+            if not isinstance(baseline, dict) or not baseline:
+                errors.append(_("Line %s: the baseline item segment is missing or not valid.", index))
+                continue
             line_errors = []
             uom_code = str(baseline.get('unitOrBasisForMeasurementCode') or '')
             if uom_code.upper() != (trading.case_uom_x12 or '').upper():
@@ -203,12 +296,15 @@ class DtEdiMessageInbound(models.Model):
                     got=uom_code or _("(blank)"),
                     expected=trading.case_uom_x12,
                 ))
-            try:
-                quantity = float(baseline.get('quantity'))
-            except (TypeError, ValueError):
+            quantity, quantity_error = _finite_number(baseline.get('quantity'))
+            if quantity_error:
+                line_errors.append(_("Line %(line)s: the quantity %(detail)s", line=index, detail={
+                    'missing': _("is missing."),
+                    'invalid': _("is not a number."),
+                    'infinite': _("is not a finite number."),
+                }[quantity_error]))
                 quantity = 0.0
-                line_errors.append(_("Line %s: the quantity is not a number.") % index)
-            if quantity <= 0:
+            elif quantity <= 0:
                 line_errors.append(_("Line %s: the quantity must be greater than zero.") % index)
             elif not trading.allow_fractional_cases and float_compare(quantity, round(quantity), precision_digits=4):
                 line_errors.append(_(
@@ -216,11 +312,14 @@ class DtEdiMessageInbound(models.Model):
                     line=index,
                     qty=quantity,
                 ))
-            try:
-                price = float(baseline.get('unitPrice'))
-            except (TypeError, ValueError):
+            price, price_error = _finite_number(baseline.get('unitPrice'))
+            if price_error:
+                line_errors.append(_("Line %(line)s: the unit price %(detail)s", line=index, detail={
+                    'missing': _("is missing."),
+                    'invalid': _("is not a number."),
+                    'infinite': _("is not a finite number."),
+                }[price_error]))
                 price = 0.0
-                line_errors.append(_("Line %s: the unit price is not a number.") % index)
             pairs = product_id_pairs(baseline)
             product, case_uom, match_errors = trading._find_product(pairs)
             for match_error in match_errors:
@@ -261,7 +360,7 @@ class DtEdiMessageInbound(models.Model):
 
         date_order = fields.Datetime.to_datetime(po_date) if po_date else fields.Datetime.now()
         commitment = delivery_date or ship_date
-        order = self.env['sale.order'].create({
+        order = self.env['sale.order'].with_company(trading.company_id).create({
             'partner_id': trading.partner_id.id,
             'partner_shipping_id': ship_to.id,
             'client_order_ref': po_number,
@@ -336,3 +435,26 @@ class DtEdiMessageInbound(models.Model):
                     "Line %(line)s: the sales order price could not be kept at the purchase order price.",
                     line=spec['line_number'],
                 ))
+
+
+def _json_has_nul(value):
+    if isinstance(value, str):
+        return '\x00' in value
+    if isinstance(value, dict):
+        return any(_json_has_nul(key) or _json_has_nul(item) for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return any(_json_has_nul(item) for item in value)
+    return False
+
+
+def _finite_number(value):
+    """Return ``(number, error_code)``. ``error_code`` is missing, invalid, or infinite."""
+    if value is None or value == '':
+        return 0.0, 'missing'
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0, 'invalid'
+    if not math.isfinite(number):
+        return 0.0, 'infinite'
+    return number, None

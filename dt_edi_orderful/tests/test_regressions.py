@@ -275,12 +275,13 @@ class TestRegressions(OrderfulCase):
             self.store.global_location_number = '1098765432108'
             self.trading.ship_to_match = 'gln'
             self.trading.ship_to_id_qualifier = 'UL'
-            matched = self.trading._match_ship_to({
+            matched, ambiguous = self.trading._match_ship_to({
                 'entity': 'ST',
                 'qualifier': 'UL',
                 'code': '1098765432108',
                 'name': 'Store',
             })
+            self.assertFalse(ambiguous)
             self.assertEqual(matched, self.store)
 
     def test_fractional_case_quantity_is_a_line_error(self):
@@ -327,8 +328,9 @@ class TestRegressions(OrderfulCase):
         }
         plain = self.env['dt.edi.message']._ingest_inbound_transaction(other, client)
         self.assertEqual(plain.document_type, 'other')
-        self.assertIn('Unsupported type', plain.error_text)
+        self.assertIn('Unsupported document', plain.error_text)
         self.assertIn('not an Orderful X12 transaction', plain.error_text)
+        self.assertNotIn('Unsupported type the payload', plain.error_text)
         self.assertFalse(self.env['sale.order'].search([('origin', 'ilike', 'not-x12')]))
 
     def test_unit_prices_keep_a_fixed_number_of_decimals(self):

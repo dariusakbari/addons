@@ -39,4 +39,5 @@ default and never posts a document to Orderful.
     ],
     'installable': True,
     'application': True,
+    'uninstall_hook': 'uninstall_hook',
 }

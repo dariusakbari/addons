@@ -139,6 +139,8 @@ These are stored as partner fields or `TODO` hooks. Defaults are starting points
 - **Fetch now** stores each polled transaction, maps 850s, and leaves other document types as errors so they are not silent.
 - **Retry** on an inbound error runs the mapper again without calling Orderful. **Retry** on an outbound error sends, and Test mode still blocks that send.
 - **Rebuild** replaces the JSON of a document that has not been sent.
-- **Send** / **Resend** post `POST /v3/transactions` once. The Orderful id is stored on the message.
+- **Send** posts `POST /v3/transactions` once. A second Send does nothing after the Orderful id is stored. A network failure leaves the document in **Error** with the message on the record. A timed-out POST is **Unknown**: Orderful does not document an idempotency key or a lookup by our message id, so it is sent again only with **Force resend**, which asks for confirmation and is written on the chatter. The button reports that result instead of raising, so the Error or Unknown state is not rolled back.
+- A polled transaction is stored before it is mapped. Retrieval is confirmed once that row exists, including when mapping fails, so Orderful does not deliver it again. Retry the message locally. If the raw row cannot be stored, it is not confirmed and will be offered again.
+- Uninstalling the module deletes its system parameters, including the API key and sender id. The base URL must be https on an `orderful.com` host unless `dt_edi_orderful.allow_custom_base_url` is set.
 
 No API key is written in code, demo data, or tests. Tests replace `OrderfulClient._http_request` and refuse any other HTTP while Odoo's test runner is active.

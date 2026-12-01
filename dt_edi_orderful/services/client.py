@@ -9,7 +9,9 @@ connection. Tests replace it. While Odoo is running with ``--test-enable``,
 """
 import json
 import re
-from urllib import error, request
+import socket
+import ssl
+from urllib import error, parse, request
 
 from odoo import _
 from odoo.exceptions import UserError
@@ -18,6 +20,25 @@ from odoo.tools.misc import str2bool
 
 _BUCKET_ID = re.compile(r'[A-Za-z0-9_-]+')
 _TIMEOUT = 30
+_NETWORK_ERRORS = (
+    error.URLError,
+    TimeoutError,
+    socket.timeout,
+    socket.gaierror,
+    ssl.SSLError,
+    ConnectionError,
+    OSError,
+)
+
+
+class OrderfulUncertain(UserError):
+    """A POST may have reached Orderful. Do not send it again without confirmation.
+
+    Orderful's public transaction API does not document an idempotency key or a
+    lookup by our message id. ``idempotency_headers`` stays empty until that
+    exists. A timed-out POST is stored as unknown and is sent again only by
+    Force resend.
+    """
 
 
 class OrderfulClient:
@@ -79,6 +100,7 @@ class OrderfulClient:
         if not settings['api_key']:
             if not (config.get('test_enable') and self.env.context.get('dt_edi_allow_http')):
                 raise UserError(_("Set the Orderful API key in Settings before calling Orderful."))
+        self._validate_base_url(settings['base_url'])
         url = settings['base_url'] + path
         headers = {
             'Accept': 'application/json',
@@ -91,7 +113,20 @@ class OrderfulClient:
         if body is not None:
             headers['Content-Type'] = 'application/json'
             payload = json.dumps(body)
-        status, raw = self._http_request(method.upper(), url, headers, payload)
+        try:
+            status, raw = self._http_request(method.upper(), url, headers, payload)
+        except _NETWORK_ERRORS as exc:
+            if isinstance(exc, error.HTTPError):
+                raise
+            detail = getattr(exc, 'reason', exc)
+            message = _(
+                "Could not reach Orderful (%(kind)s): %(detail)s",
+                kind=type(exc).__name__,
+                detail=detail,
+            )
+            if method.upper() != 'GET' and self._send_is_uncertain(exc):
+                raise OrderfulUncertain(message) from exc
+            raise UserError(message) from exc
         parsed = self._parse(raw)
         if status < 200 or status >= 300:
             detail = raw[:500] if raw else ''
@@ -105,6 +140,34 @@ class OrderfulClient:
                 detail=detail,
             ))
         return status, parsed
+
+    def _validate_base_url(self, url):
+        """Require https on an orderful.com host unless the override parameter is set."""
+        if self._bool_param('dt_edi_orderful.allow_custom_base_url', False):
+            return
+        parsed = parse.urlparse(url or '')
+        host = (parsed.hostname or '').lower()
+        allowed = host == 'orderful.com' or host.endswith('.orderful.com')
+        if parsed.scheme != 'https' or not allowed:
+            raise UserError(_(
+                "The Orderful base URL must be https on an orderful.com host. "
+                "Set the system parameter dt_edi_orderful.allow_custom_base_url to use another host."
+            ))
+
+    @staticmethod
+    def _send_is_uncertain(exc):
+        """True when a POST timed out and Orderful may already have accepted it.
+
+        DNS failures and connection refusals happen before a request is sent,
+        so those stay retryable. A timeout means the request may have arrived.
+        """
+        reason = getattr(exc, 'reason', exc)
+        if isinstance(reason, (TimeoutError, socket.timeout)):
+            return True
+        if isinstance(exc, (TimeoutError, socket.timeout)):
+            return True
+        text = str(reason).lower()
+        return 'timed out' in text or 'timeout' in text
 
     def _http_request(self, method, url, headers, body):
         """Open the network connection. Replace this method in tests. Do not call it from anywhere else."""

@@ -26,16 +26,17 @@
                     <button name="action_send" type="object" string="Send" class="btn-primary"
                             groups="dt_edi_orderful.group_edi_manager"
                             invisible="direction != 'out' or state not in ('ready', 'error')"/>
-                    <button name="action_resend" type="object" string="Resend"
+                    <button name="action_force_resend" type="object" string="Force resend"
                             groups="dt_edi_orderful.group_edi_manager"
-                            invisible="direction != 'out' or state != 'sent'"/>
+                            confirm="This may create a second Orderful transaction if the previous send arrived. Continue?"
+                            invisible="direction != 'out' or state not in ('sent', 'unknown')"/>
                     <button name="action_retry" type="object" string="Retry"
                             groups="dt_edi_orderful.group_edi_manager"
                             invisible="state != 'error'"/>
                     <button name="action_rebuild" type="object" string="Rebuild"
                             groups="dt_edi_orderful.group_edi_manager"
                             invisible="direction != 'out' or state not in ('draft', 'ready', 'error')"/>
-                    <field name="state" widget="statusbar" statusbar_visible="draft,ready,sent,received,error,done"/>
+                    <field name="state" widget="statusbar" statusbar_visible="draft,ready,sent,unknown,received,error,done"/>
                 </header>
                 <sheet>
                     <div class="oe_title">

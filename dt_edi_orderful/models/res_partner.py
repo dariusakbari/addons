@@ -1,5 +1,6 @@
 # License OPL-1. See the module manifest license key.
-from odoo import fields, models
+from odoo import _, api, fields, models
+from odoo.exceptions import ValidationError
 
 
 class ResPartner(models.Model):
@@ -21,6 +22,25 @@ class ResPartner(models.Model):
         string="EDI trading partner",
         compute='_compute_dt_edi_trading_partner_id',
     )
+
+    @api.constrains('dt_edi_store_number', 'parent_id')
+    def _check_dt_edi_store_number(self):
+        for partner in self.filtered(lambda item: (item.dt_edi_store_number or '').strip()):
+            commercial = partner.commercial_partner_id
+            if not self.env['dt.edi.partner'].search_count([('partner_id', '=', commercial.id)], limit=1):
+                continue
+            number = partner.dt_edi_store_number.strip()
+            siblings = self.search([
+                ('id', 'child_of', commercial.id),
+                ('dt_edi_store_number', '=', number),
+            ])
+            siblings = siblings.filtered(lambda item: (item.dt_edi_store_number or '').strip() == number)
+            if len(siblings) > 1:
+                raise ValidationError(_(
+                    "Store number %(number)s is already used by another contact of %(customer)s.",
+                    number=number,
+                    customer=commercial.display_name,
+                ))
 
     def _compute_dt_edi_trading_partner_id(self):
         Trading = self.env['dt.edi.partner']

@@ -4,6 +4,7 @@ from datetime import datetime
 
 from odoo import _, api, fields, models
 from odoo.exceptions import UserError
+from odoo.tools.float_utils import float_compare
 
 from odoo.addons.dt_edi_orderful.services.client import OrderfulClient
 from odoo.addons.dt_edi_orderful.tools.x12json import (
@@ -104,8 +105,10 @@ class DtEdiMessageOutbound(models.Model):
         for message in self:
             if message.direction != 'out':
                 raise UserError(_("Only an outbound document can be rebuilt."))
-            if message.state == 'sent' or message.orderful_transaction_id:
-                raise UserError(_("A document that was already sent is not rebuilt, so the Orderful transaction is not duplicated."))
+            if message.state in ('sent', 'unknown', 'done') or message.orderful_transaction_id:
+                raise UserError(_(
+                    "A document that was already sent, or whose send is uncertain, is not rebuilt."
+                ))
             message._rebuild_payload()
         return True
 
@@ -219,6 +222,7 @@ class DtEdiMessageOutbound(models.Model):
         quantity, price = self._case_qty_price(
             line.product_uom_qty, line.price_unit, line.product_uom_id, case_uom,
         )
+        self._note_partial_case(trading, quantity, _("Line %s") % index, errors)
         baseline = {
             'assignedIdentification': line.dt_edi_line_number or str(index),
             'quantity': format_qty(quantity),
@@ -295,7 +299,7 @@ class DtEdiMessageOutbound(models.Model):
         })
         order_hl = next_id
         next_id += 1
-        items = self._shipment_items(picking, trading)
+        items = self._shipment_items(picking, trading, errors)
         if not items:
             errors.append(_("The delivery has no done quantities."))
         if trading.asn_structure == 'pack':
@@ -347,7 +351,7 @@ class DtEdiMessageOutbound(models.Model):
             segment['transportationMethodTypeCode'] = method
         return segment
 
-    def _shipment_items(self, picking, trading):
+    def _shipment_items(self, picking, trading, errors):
         items = []
         moves = picking.move_ids.filtered(lambda move: move.state == 'done' and move.product_id)
         for move in moves:
@@ -358,6 +362,7 @@ class DtEdiMessageOutbound(models.Model):
                     items.append(self._item_from_move_line(move, move_line, case, trading))
             else:
                 quantity, _price = self._case_qty_price(move.quantity, 0.0, move.product_uom, case)
+                self._note_partial_case(trading, quantity, move.product_id.display_name, errors)
                 items.append({
                     'product': move.product_id,
                     'case_uom': case,
@@ -499,6 +504,7 @@ class DtEdiMessageOutbound(models.Model):
                     product=line.product_id.display_name,
                 ))
             quantity, price = self._case_qty_price(line.quantity, line.price_unit, line.product_uom_id, case_uom)
+            self._note_partial_case(trading, quantity, line.product_id.display_name, errors)
             places = trading._price_places()
             baseline = {
                 'assignedIdentification': (sale_line.dt_edi_line_number if sale_line else '') or str(index),
@@ -546,6 +552,22 @@ class DtEdiMessageOutbound(models.Model):
             'termsNetDays': str(days),
             'description': term.name or '',
         }
+
+    def _note_partial_case(self, trading, quantity, label, errors):
+        if trading.allow_fractional_cases:
+            return
+        try:
+            number = float(quantity)
+        except (TypeError, ValueError):
+            return
+        if number != number:  # NaN
+            return
+        if float_compare(number, round(number), precision_digits=4):
+            errors.append(_(
+                "%(label)s quantity %(qty)s is not a whole number of cases.",
+                label=label,
+                qty=number,
+            ))
 
     def _case_qty_price(self, quantity, price, uom, case_uom):
         if not case_uom or not uom or uom == case_uom:
