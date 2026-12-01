@@ -151,6 +151,7 @@ class DtEdiPartner(models.Model):
     asn_structure = fields.Selection(
         [
             ('pack', 'Pack level (shipment, order, pack, item)'),
+            ('tare', 'Tare level (shipment, order, one tare, item)'),
             ('order', 'Order level (shipment, order, item)'),
         ],
         string="856 structure",
@@ -215,6 +216,47 @@ class DtEdiPartner(models.Model):
     include_tax = fields.Boolean(
         string="Send tax (TXI)",
         help="Off until the guide says whether tax is sent as a TXI segment.",
+    )
+    asn_item_date = fields.Selection(
+        [
+            ('expiration', 'Expiration / best-before'),
+            ('production', 'Production'),
+            ('both', 'Expiration and production, when each date is known'),
+        ],
+        string="856 item date",
+        default='expiration',
+        required=True,
+        help="Which lot date to send on the 856. Expiration uses the lot expiration or use date. "
+             "Production uses production_date when that field exists.",
+    )
+    send_store_number_ref = fields.Boolean(
+        string="Send store number as REF IT",
+        help="When on, the ship-to store number is also written as REF*IT on the 856 order level and the 810.",
+    )
+    vendor_number = fields.Char(
+        string="Vendor number",
+        help="Sent as a REF segment when set. Loblaw's published maps use a DUNS on the 850 and a store number as REF*IT. Confirm the qualifier before go-live.",
+    )
+    vendor_number_qualifier = fields.Char(string="Vendor number qualifier", default='VR')
+    gst_hst_number = fields.Char(
+        string="GST/HST number",
+        help="Supplier GST/HST registration, sent on the 810 summary TXI without spaces. "
+             "The Loblaw map expects 15 characters, for example 105411199RT0001.",
+    )
+    gs1_company_prefix = fields.Char(
+        related='company_id.dt_edi_gs1_prefix',
+        readonly=False,
+        string="GS1 company prefix",
+    )
+    sscc_extension_digit = fields.Char(
+        related='company_id.dt_edi_sscc_extension',
+        readonly=False,
+        string="SSCC extension digit",
+    )
+    department_number = fields.Char(
+        string="Department number",
+        help="Default REF*DP when the sales order has no EDI department. "
+             "Loblaw Independent and Affiliated DSD requires a 2-digit department. The number itself is still unconfirmed.",
     )
     tax_type_code = fields.Char(string="Tax type code", default='ST', required=True)
     terms_type_code = fields.Char(string="Terms type code", default='01', required=True)
@@ -581,7 +623,49 @@ class DtEdiPartner(models.Model):
         self.ensure_one()
         if self.asn_hierarchy_code:
             return self.asn_hierarchy_code
-        return '0001' if self.asn_structure == 'pack' else '0004'
+        if self.asn_structure in ('pack', 'tare'):
+            return '0001'
+        return '0004'
+
+    def action_apply_loblaw_dsd(self):
+        """Fill this partner with the published Loblaw DSD choices. Every value stays editable."""
+        self.ensure_one()
+        self.write({
+            'enable_850': True,
+            'enable_855': False,
+            'enable_856': True,
+            'enable_810': True,
+            'require_855': False,
+            'product_id_1': 'gtin14',
+            'product_id_2': 'upc',
+            'product_id_3': 'buyer_article',
+            'qualifier_gtin14': 'UK',
+            'case_uom_x12': 'CA',
+            'ship_to_match': 'store_number',
+            'ship_to_id_qualifier': '92',
+            'send_store_number_ref': True,
+            'department_ref_qualifier': 'DP',
+            'asn_structure': 'tare',
+            'asn_hierarchy_code': '0001',
+            'asn_purpose_code': 'ZZ',
+            'asn_pack_mark_qualifier': 'GM',
+            'include_lot_expiry': True,
+            'lot_ref_qualifier': 'LT',
+            'expiry_date_qualifier': '036',
+            'asn_item_date': 'both',
+            'include_tax': True,
+            'tax_type_code': 'GS',
+            'guide_notes': (
+                "Loblaw DSD preset from the public 5010 VICS maps (SPS, January/February 2023) "
+                "and Orderful's public partner outline. 855 stays available and is off. "
+                "Unconfirmed: ISA id LCLPEDI vs LCLPRODEDI, PO length 9 vs 10, the department number, "
+                "REF*DP for No Frills, and one MAN for several SKUs."
+            ),
+        })
+        self.message_post(body=_(
+            "Loblaw DSD choices were applied. They can still be edited on this partner."
+        ))
+        return True
 
     def _stream(self):
         self.ensure_one()

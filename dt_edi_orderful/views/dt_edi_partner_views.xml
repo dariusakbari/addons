@@ -22,6 +22,9 @@
         <field name="arch" type="xml">
             <form>
                 <header>
+                    <button name="action_apply_loblaw_dsd" type="object" string="Apply Loblaw DSD"
+                            groups="dt_edi_orderful.group_edi_manager"
+                            confirm="Fill this partner with the published Loblaw DSD choices? You can still edit every value afterwards."/>
                     <button name="action_fetch_inbound_850" type="object" string="Fetch now"
                             groups="dt_edi_orderful.group_edi_manager"/>
                 </header>
@@ -70,7 +73,11 @@
                                 <group string="Ship-to">
                                     <field name="ship_to_match"/>
                                     <field name="ship_to_id_qualifier"/>
+                                    <field name="send_store_number_ref"/>
                                     <field name="department_ref_qualifier"/>
+                                    <field name="department_number"/>
+                                    <field name="vendor_number"/>
+                                    <field name="vendor_number_qualifier"/>
                                 </group>
                             </group>
                         </page>
@@ -95,8 +102,11 @@
                                     <field name="asn_carrier_scac"/>
                                     <field name="asn_pack_mark_qualifier"/>
                                     <field name="include_lot_expiry"/>
+                                    <field name="asn_item_date"/>
                                     <field name="lot_ref_qualifier"/>
                                     <field name="expiry_date_qualifier"/>
+                                    <field name="gs1_company_prefix"/>
+                                    <field name="sscc_extension_digit"/>
                                 </group>
                             </group>
                         </page>
@@ -105,6 +115,7 @@
                                 <field name="tds_amount_mode"/>
                                 <field name="invoice_total_source"/>
                                 <field name="include_tax"/>
+                                <field name="gst_hst_number"/>
                                 <field name="tax_type_code"/>
                                 <field name="terms_type_code"/>
                                 <field name="terms_basis_date_code"/>

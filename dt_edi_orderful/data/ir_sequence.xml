@@ -7,6 +7,12 @@
         <field name="padding">5</field>
         <field name="company_id" eval="False"/>
     </record>
+    <record id="seq_dt_edi_sscc" model="ir.sequence">
+        <field name="name">EDI SSCC serial</field>
+        <field name="code">dt.edi.sscc</field>
+        <field name="padding">1</field>
+        <field name="company_id" eval="False"/>
+    </record>
     <record id="seq_dt_edi_control" model="ir.sequence">
         <field name="name">EDI transaction control number</field>
         <field name="code">dt.edi.orderful.control</field>

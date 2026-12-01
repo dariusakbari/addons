@@ -37,6 +37,8 @@ class DtEdiMessage(models.Model):
             ('855', '855 PO Acknowledgement'),
             ('856', '856 Advance Ship Notice'),
             ('810', '810 Invoice'),
+            ('997', '997 Functional Acknowledgement'),
+            ('864', '864 Text Message'),
             ('other', 'Unsupported'),
         ],
         string="Document",
@@ -80,6 +82,13 @@ class DtEdiMessage(models.Model):
     error_text = fields.Text(string="Errors", tracking=True)
     payload = fields.Text(string="Payload")
     orderful_transaction_id = fields.Char(string="Orderful transaction ID", index=True, copy=False)
+    related_message_id = fields.Many2one(
+        'dt.edi.message',
+        string="Related EDI document",
+        copy=False,
+        index=True,
+        help="A 997 is linked to the outbound document it acknowledges, when the control number matches.",
+    )
     orderful_delivery_id = fields.Char(string="Orderful delivery ID", copy=False)
     delivery_state = fields.Selection(
         [

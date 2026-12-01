@@ -257,7 +257,8 @@ class DtEdiMessageOutbound(models.Model):
             errors.append(_("The delivery is not linked to a sales order."))
         elif not po_number:
             errors.append(_("The sales order has no customer PO number."))
-        shipment_id = (picking.name or '')[:30]
+        shipment_limit = 12 if trading.asn_structure == 'tare' else 30
+        shipment_id = (picking.name or '')[:shipment_limit]
         if not shipment_id:
             errors.append(_("The delivery has no name to use as the shipment id."))
         done = trading.localize(picking.date_done or picking.scheduled_date or fields.Datetime.now())
@@ -293,16 +294,40 @@ class DtEdiMessageOutbound(models.Model):
         levels.append(shipment)
         shipment_hl = next_id
         next_id += 1
-        levels.append({
+        order_level = {
             'hierarchicalLevel': [self._hl(next_id, shipment_hl, 'O')],
             'purchaseOrderReference': [{'purchaseOrderNumber': po_number[:22]}],
-        })
+        }
+        store_ref = self._store_number_ref(order, trading) if order else None
+        if store_ref:
+            order_level['referenceInformation'] = [store_ref]
+        levels.append(order_level)
         order_hl = next_id
         next_id += 1
         items = self._shipment_items(picking, trading, errors)
         if not items:
             errors.append(_("The delivery has no done quantities."))
-        if trading.asn_structure == 'pack':
+        if trading.asn_structure == 'tare':
+            try:
+                mark = picking.company_id._dt_edi_next_sscc_mark()
+            except UserError as err:
+                errors.append(str(err))
+                mark = ''
+            tare = {
+                'hierarchicalLevel': [self._hl(next_id, order_hl, 'T')],
+            }
+            if mark:
+                tare['marksAndNumbersInformation'] = [{
+                    'marksAndNumbersQualifier': trading.asn_pack_mark_qualifier or 'GM',
+                    'marksAndNumbers': mark,
+                }]
+            levels.append(tare)
+            tare_hl = next_id
+            next_id += 1
+            for item in items:
+                levels.append(self._item_level(trading, item, tare_hl, next_id, errors))
+                next_id += 1
+        elif trading.asn_structure == 'pack':
             packs = {}
             for item in items:
                 packs.setdefault(item['pack_key'], []).append(item)
@@ -369,7 +394,7 @@ class DtEdiMessageOutbound(models.Model):
                     'qty': quantity,
                     'line_number': self._sale_line_number(move),
                     'lot': False,
-                    'best_before': False,
+                    'dates': [],
                     'pack_key': picking.name or 'SHIPMENT',
                 })
         return items
@@ -392,7 +417,7 @@ class DtEdiMessageOutbound(models.Model):
             'qty': quantity,
             'line_number': self._sale_line_number(move),
             'lot': lot.name if lot else False,
-            'best_before': self._lot_best_before(lot, trading) if trading.include_lot_expiry else False,
+            'dates': self._item_dates(lot, move_line, trading) if trading.include_lot_expiry else [],
             'pack_key': pack_key,
         }
 
@@ -402,14 +427,48 @@ class DtEdiMessageOutbound(models.Model):
             return line.dt_edi_line_number
         return False
 
-    def _lot_best_before(self, lot, trading):
-        """Read a best-before date without depending on the expiry module."""
-        if not lot or 'expiration_date' not in lot._fields:
+    def _lot_date(self, record, field_name, trading):
+        """Read one date field when the installed modules provide it."""
+        if not record or field_name not in record._fields:
             return False
-        value = lot.expiration_date
+        value = record[field_name]
         if not value:
             return False
         return trading.edi_date(value)
+
+    def _item_dates(self, lot, move_line, trading):
+        """Return ``(qualifier, date)`` pairs for the partner's 856 date choice.
+
+        ``expiration_date`` and ``use_date`` come from product_expiry when that
+        module is installed. ``production_date`` is used only when a module has
+        added it. A delivery without those fields still sends the lot name.
+        """
+        expiration = (
+            self._lot_date(lot, 'expiration_date', trading)
+            or self._lot_date(move_line, 'expiration_date', trading)
+            or self._lot_date(lot, 'use_date', trading)
+        )
+        production = self._lot_date(lot, 'production_date', trading) or self._lot_date(
+            move_line, 'production_date', trading,
+        )
+        choice = trading.asn_item_date or 'expiration'
+        dates = []
+        if choice in ('expiration', 'both') and expiration:
+            dates.append((trading.expiry_date_qualifier or '036', expiration))
+        if choice in ('production', 'both') and production:
+            dates.append(('405', production))
+        return dates
+
+    def _store_number_ref(self, order, trading):
+        if not trading.send_store_number_ref or not order or not order.partner_shipping_id:
+            return None
+        number = order.partner_shipping_id.dt_edi_store_number
+        if not number:
+            return None
+        return {
+            'referenceIdentificationQualifier': 'IT',
+            'referenceIdentification': number,
+        }
 
     def _item_level(self, trading, item, parent, identifier, errors):
         pairs = trading._product_id_pairs(item['product'], item.get('case_uom'))
@@ -438,11 +497,12 @@ class DtEdiMessageOutbound(models.Model):
                 'referenceIdentificationQualifier': trading.lot_ref_qualifier or 'LT',
                 'referenceIdentification': item['lot'],
             }]
-        if trading.include_lot_expiry and item.get('best_before'):
-            level['dateTimeReference'] = [{
-                'dateTimeQualifier': trading.expiry_date_qualifier or '036',
-                'date': x12_date(item['best_before']),
-            }]
+        item_dates = item.get('dates') or []
+        if trading.include_lot_expiry and item_dates:
+            level['dateTimeReference'] = [
+                {'dateTimeQualifier': qualifier, 'date': x12_date(value)}
+                for qualifier, value in item_dates
+            ]
         return level
 
     def _compose_810(self, invoice, orders, trading):
@@ -470,11 +530,23 @@ class DtEdiMessageOutbound(models.Model):
             }],
         }
         order = orders[:1]
-        if order and order.dt_edi_department:
-            transaction_set['referenceInformation'] = [{
+        references = []
+        department = (order.dt_edi_department if order else '') or trading.department_number
+        if department:
+            references.append({
                 'referenceIdentificationQualifier': trading.department_ref_qualifier or 'DP',
-                'referenceIdentification': order.dt_edi_department,
-            }]
+                'referenceIdentification': department,
+            })
+        store_ref = self._store_number_ref(order, trading) if order else None
+        if store_ref:
+            references.append(store_ref)
+        if trading.vendor_number:
+            references.append({
+                'referenceIdentificationQualifier': trading.vendor_number_qualifier or 'VR',
+                'referenceIdentification': trading.vendor_number,
+            })
+        if references:
+            transaction_set['referenceInformation'] = references
         parties = [party_loop('RI', invoice.company_id.partner_id)]
         if invoice.partner_id:
             parties.append(party_loop('BT', invoice.partner_id.commercial_partner_id))
@@ -531,11 +603,15 @@ class DtEdiMessageOutbound(models.Model):
             places = invoice.currency_id.decimal_places if invoice.currency_id else 2
             amount_text = format_implied_decimals(rounded, places)
         transaction_set['totalMonetaryValueSummary'] = [{'amount': amount_text}]
-        if trading.include_tax and invoice.amount_tax:
-            transaction_set['taxInformation'] = [{
-                'taxTypeCode': trading.tax_type_code or 'ST',
+        if trading.include_tax and (invoice.amount_tax or trading.gst_hst_number):
+            tax = {
+                'taxTypeCode': trading.tax_type_code or 'GS',
                 'monetaryAmount': format_price(invoice.amount_tax, trading._price_places()),
-            }]
+                'relationshipCode': 'O',
+            }
+            if trading.gst_hst_number:
+                tax['taxIdentificationNumber'] = trading.gst_hst_number.replace(' ', '')
+            transaction_set['taxInformation'] = [tax]
         transaction_set['transactionTotals'] = [{'numberOfLineItems': str(len(loops))}]
         return transaction_set, errors, po_number
 

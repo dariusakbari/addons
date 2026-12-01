@@ -113,11 +113,28 @@ Built only when 855 is enabled. State **Ready**. Not sent.
 
 Credit notes are not built.
 
+## Loblaw DSD
+
+**Apply Loblaw DSD** on a trading partner fills the choices from Loblaw's public 5010 VICS maps (SPS Commerce, January and February 2023) and Orderful's public partner outline. Every value stays editable.
+
+The published DSD set is an inbound 850, an outbound 856 and 810, and inbound 997 and 864. The 855 stays in the connector and is left off. A case line uses qualifier `UK` and the 14-digit case GTIN. The ship-to is the store number (`N1` qualifier `92`, and `REF*IT` when that option is on). The 856 uses purpose `ZZ`, hierarchy `0001`, one tare for the delivery, and one SSCC-18 in `MAN` (`00` plus the 18 digits). Lot numbers are `REF*LT`. The item date follows the partner's choice: expiration (`036`, from `expiration_date` or `use_date` when product_expiry is installed) and/or production (`405`, from `production_date` when that field exists). The 810 can send `REF*DP`, `REF*IT`, the vendor number, and a summary `TXI` with the GST/HST registration and relationship code `O`.
+
+The SSCC comes from the company GS1 prefix, a one-digit extension, and the `dt.edi.sscc` sequence, with a GS1 check digit.
+
+### Still unconfirmed
+
+1. ISA id `LCLPEDI` versus `LCLPRODEDI`.
+2. Purchase-order length, 9 digits versus 10.
+3. The department number itself. `REF*DP` is in the map for Independent and Affiliated DSD. Whether No Frills uses it is not confirmed.
+4. One `MAN` for several SKUs. The published 856 example uses a single tare for the whole ASN. A banner that wants one SSCC per pallet is not confirmed.
+5. 855 is not in the DSD set. It remains available and defaults to off.
+6. Carrier SCAC, bill of lading, and the exact tax type (`GS` versus `BE`) for a given registration.
+
 ## Open questions for the Loblaw guide
 
 These are stored as partner fields or `TODO` hooks. Defaults are starting points, not a Loblaw implementation.
 
-1. Which documents are mandatory, and is an order allowed to confirm before the 855 is accepted? `require_855` records the failure and does not block the order.
+1. Which documents are mandatory, and is an order allowed to confirm before the 855 is accepted? `require_855` records the failure and does not block the order. The Loblaw DSD preset turns the 855 off.
 2. Product identifier qualifier and the fallback order (buyer article, GTIN-14, UPC, vendor number, something else).
 3. Ship-to identifier: GLN (`UL`), store number (`92`), or another qualifier. Is the bill-to a store, a banner, or a head office?
 4. Case unit code `CA` or `CS`. Pack quantity and the GTIN indicator digit.
@@ -139,7 +156,7 @@ These are stored as partner fields or `TODO` hooks. Defaults are starting points
 - **Fetch now** stores each polled transaction, maps 850s, and leaves other document types as errors so they are not silent.
 - **Retry** on an inbound error runs the mapper again without calling Orderful. **Retry** on an outbound error sends, and Test mode still blocks that send.
 - **Rebuild** replaces the JSON of a document that has not been sent.
-- **Send** posts `POST /v3/transactions` once, and each document in a batch is committed after its outcome. A second Send does nothing after the Orderful id is stored. DNS failure, connection refused, a connect timeout, and HTTP 4xx stay **Error** and can be retried. A reset, a dropped response, HTTP 5xx, a read timeout, and a 2xx with no transaction id are **Unknown**: Orderful does not document an idempotency key or a lookup by our message id, so a normal Send or Retry will not post again. **Force resend** asks for confirmation and is written on the chatter. **Resolve: mark as sent** and **Resolve: mark as not sent** close an Unknown document without another POST, and both are written on the chatter.
+- **Send** posts `POST /v3/transactions` once. Each outcome is stored on its own database cursor, so the caller's transaction is not committed. A second Send does nothing after the Orderful id is stored. DNS failure, connection refused, a connect timeout, and HTTP 4xx stay **Error** and can be retried. A reset, a dropped response, HTTP 5xx, a read timeout, and a 2xx with no transaction id are **Unknown**: Orderful does not document an idempotency key or a lookup by our message id, so a normal Send or Retry will not post again. **Force resend** asks for confirmation and is written on the chatter. **Resolve: mark as sent** and **Resolve: mark as not sent** close an Unknown document without another POST, and both are written on the chatter.
 - With Test mode on, automatic sending leaves the document **Ready** and posts a note. It does not mark the document as an error.
 - A polled item is stored and committed before Orderful is told it was retrieved, including when mapping fails. One bad item does not drop the rest of the batch. An item that cannot be read (NUL bytes, or a value that is not a transaction) is stored as an error with the bytes escaped, so it is visible and is not imported twice.
 - Uninstalling the module deletes its system parameters, including the API key and sender id. The base URL is checked on save and on each call: it must be https on an `orderful.com` host, with no user name and no backslash, unless `dt_edi_orderful.allow_custom_base_url` is set.

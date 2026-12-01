@@ -26,7 +26,7 @@ from odoo.addons.dt_edi_orderful.tools.x12json import (
     transaction_sets,
 )
 
-_KNOWN_DOCUMENT_TYPES = {'850', '855', '856', '810'}
+_KNOWN_DOCUMENT_TYPES = {'850', '855', '856', '810', '997', '864'}
 
 class DtEdiMessageInbound(models.Model):
     _inherit = 'dt.edi.message'
@@ -187,6 +187,12 @@ class DtEdiMessageInbound(models.Model):
     def _route_stored_inbound(self):
         self.ensure_one()
         code, source_type = describe_document(json.loads(self.payload or '{}'))
+        if code == '997':
+            self._process_997()
+            return
+        if code == '864':
+            self._process_864()
+            return
         if code != '850':
             if source_type or code:
                 self._set_error(_(
@@ -252,6 +258,50 @@ class DtEdiMessageInbound(models.Model):
             self.message_post(body=escape(_(
                 "No Orderful retrieval link was available. The item stays stored and will not be imported again."
             )))
+
+    def _process_997(self):
+        """Store a functional acknowledgement and link it to the outbound document when we can."""
+        self.ensure_one()
+        try:
+            payload = json.loads(self.payload or '{}')
+        except json.JSONDecodeError:
+            payload = {}
+        control = _ack_control_number(payload)
+        linked = self.browse()
+        if control:
+            linked = self.search([
+                ('id', '!=', self.id),
+                ('direction', '=', 'out'),
+                ('control_number', '=', control),
+            ], limit=1)
+        self.write({
+            'state': 'done',
+            'document_type': '997',
+            'related_message_id': linked.id if linked else False,
+            'error_text': False,
+            'control_number': control or self.control_number,
+        })
+        if linked:
+            self.message_post(body=escape(_(
+                "997 acknowledges outbound %(document)s (control %(control)s).",
+                document=linked.display_name,
+                control=control,
+            )))
+        else:
+            self.message_post(body=escape(_(
+                "997 was stored. No outbound document matched control %(control)s.",
+                control=control or _("(none)"),
+            )))
+
+    def _process_864(self):
+        """Store a text message. It is not a purchase order."""
+        self.ensure_one()
+        self.write({
+            'state': 'done',
+            'document_type': '864',
+            'error_text': False,
+        })
+        self.message_post(body=escape(_("864 text message stored. It was not imported as an order.")))
 
     def _process_850(self):
         """Create one draft sales order, or record every mapping error and create nothing."""
@@ -555,6 +605,54 @@ class DtEdiMessageInbound(models.Model):
                     "Line %(line)s: the sales order price could not be kept at the purchase order price.",
                     line=spec['line_number'],
                 ))
+
+
+def _ack_control_number(payload):
+    """Best-effort control number from a 997, in Orderful JSON or a loose AK2 shape."""
+    if not isinstance(payload, dict):
+        return ''
+    sets = transaction_sets(payload)
+    blobs = list(sets) + [payload]
+    keys = (
+        'transactionSetControlNumber',
+        'groupControlNumber',
+        'referenceIdentification',
+    )
+    for blob in blobs:
+        if not isinstance(blob, dict):
+            continue
+        for key in keys:
+            value = blob.get(key)
+            if value:
+                return str(value).strip()
+        for container_key in (
+            'transactionSetResponseHeader',
+            'functionalGroupResponseHeader',
+            'AK2_loop',
+        ):
+            found = _first_text(blob.get(container_key), keys)
+            if found:
+                return found
+    return ''
+
+
+def _first_text(value, keys):
+    if isinstance(value, list):
+        for item in value:
+            found = _first_text(item, keys)
+            if found:
+                return found
+        return ''
+    if not isinstance(value, dict):
+        return ''
+    for key in keys:
+        if value.get(key):
+            return str(value[key]).strip()
+    for item in value.values():
+        found = _first_text(item, keys)
+        if found:
+            return found
+    return ''
 
 
 def _storage_id(transaction):

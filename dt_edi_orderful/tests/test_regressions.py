@@ -315,10 +315,9 @@ class TestRegressions(OrderfulCase):
             }]},
         }
         message = self.env['dt.edi.message']._ingest_inbound_transaction(functional, client)
-        self.assertEqual(message.document_type, 'other')
-        self.assertEqual(message.source_document_type, '997_FUNCTIONAL_ACKNOWLEDGMENT')
-        self.assertIn('Unsupported type', message.error_text)
-        self.assertIn('997_FUNCTIONAL_ACKNOWLEDGMENT', message.error_text)
+        self.assertEqual(message.document_type, '997')
+        self.assertEqual(message.state, 'done')
+        self.assertNotEqual(message.document_type, '850')
         self.assertFalse(message.sale_order_id)
 
         other = {
