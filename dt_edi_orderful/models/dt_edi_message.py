@@ -486,65 +486,112 @@ class DtEdiMessage(models.Model):
         """POST a body that already passed the pre-checks and the send claim.
 
         A failure before the request is written becomes Error. Anything after
-        the POST has started becomes Unknown.
+        the POST has started becomes Unknown. The row stays locked until that
+        result is stored, so Mark Unknown cannot run in the middle of the POST.
         """
         self.ensure_one()
-        client = OrderfulClient(self.env)
+        lock_cr = self._lock_send_row()
         try:
-            transaction_id = client.create_transaction(body, message=self)
-        except OrderfulUncertain as err:
-            return self._finish_unknown(str(err))
-        except UserError as err:
-            if client.test_mode():
-                raise
-            return self._finish_error(str(err))
-        except Exception as err:
-            return self._finish_unknown(_("The Orderful response could not be read: %s") % err)
+            client = OrderfulClient(self.env)
+            try:
+                transaction_id = client.create_transaction(body, message=self)
+            except OrderfulUncertain as err:
+                return self._finish_unknown(str(err), lock_cr)
+            except UserError as err:
+                if client.test_mode():
+                    raise
+                return self._finish_error(str(err), lock_cr)
+            except Exception as err:
+                return self._finish_unknown(
+                    _("The Orderful response could not be read: %s") % err, lock_cr,
+                )
+            try:
+                transaction_id = self._clean_orderful_id(transaction_id)
+                self._ensure_orderful_id_free(transaction_id)
+            except UserError as err:
+                return self._finish_unknown(str(err), lock_cr)
+            self._write_send_result({
+                'state': 'sent',
+                'orderful_transaction_id': transaction_id,
+                'error_text': False,
+                'error_kind': False,
+                'sending_since': False,
+            }, _("Sent to Orderful as transaction %s.") % transaction_id, lock_cr)
+            return None
+        finally:
+            if lock_cr is not None:
+                lock_cr.close()
+
+    def _lock_send_row(self):
+        """Lock a committed row on its own cursor for the whole POST.
+
+        An uncommitted test row is locked on the caller cursor instead. The
+        returned cursor is None in that case.
+        """
+        from psycopg2.errors import LockNotAvailable
+        cr = self.env.registry.cursor()
         try:
-            transaction_id = self._clean_orderful_id(transaction_id)
-            self._ensure_orderful_id_free(transaction_id)
-        except UserError as err:
-            return self._finish_unknown(str(err))
-        self._durable_write({
-            'state': 'sent',
-            'orderful_transaction_id': transaction_id,
-            'error_text': False,
-            'error_kind': False,
-            'sending_since': False,
-        }, chatter=_("Sent to Orderful as transaction %s.") % transaction_id)
+            cr.execute("SELECT id FROM dt_edi_message WHERE id = %s FOR UPDATE", [self.id])
+            if cr.fetchone():
+                return cr
+            cr.rollback()
+        except Exception:
+            cr.rollback()
+            cr.close()
+            raise
+        cr.close()
+        try:
+            self.env.cr.execute(
+                "SELECT id FROM dt_edi_message WHERE id = %s FOR UPDATE NOWAIT",
+                [self.id],
+            )
+        except LockNotAvailable:
+            raise UserError(_("This document is locked by another send. Wait a few seconds and try again."))
         return None
 
-    def _finish_unknown(self, text):
-        self._durable_write({
+    def _write_send_result(self, vals, chatter, lock_cr):
+        """Store a send result on the cursor that holds the row lock."""
+        if lock_cr is None:
+            self._durable_write(vals, chatter=chatter)
+            return
+        from odoo.api import Environment
+        env = Environment(lock_cr, self.env.uid, {})
+        message = env['dt.edi.message'].browse(self.id)
+        message._write_unlocked(vals)
+        if chatter:
+            message.message_post(body=escape(chatter))
+        lock_cr.commit()
+        self.invalidate_recordset()
+
+    def _finish_unknown(self, text, lock_cr=None):
+        self._write_send_result({
             'state': 'unknown',
             'error_text': text,
             'error_kind': 'transport',
             'sending_since': False,
-        }, chatter=text)
+        }, text, lock_cr)
         return ('warning', _('Send uncertain'), text)
 
-    def _finish_error(self, text):
-        self._durable_write({
+    def _finish_error(self, text, lock_cr=None):
+        self._write_send_result({
             'state': 'error',
             'error_text': text,
             'error_kind': 'transport',
             'sending_since': False,
-        }, chatter=text)
+        }, text, lock_cr)
         return ('danger', _('Orderful send failed'), text)
 
     def _refuse_build_errors(self):
-        """Re-check the payload before a POST. A build error never reaches Orderful."""
+        """Re-check the payload before a POST. A build error never reaches Orderful.
+
+        The state is left as it is. A sent or unknown document still needs
+        Force resend, and a ready document stays ready.
+        """
         self.ensure_one()
         errors = self._collect_build_errors()
         if not errors:
             return
         text = '\n'.join(str(error) for error in errors)
-        self._durable_write({
-            'state': 'error',
-            'error_kind': 'build',
-            'error_text': text,
-            'sending_since': False,
-        }, chatter=text)
         raise UserError(_(
             "This document was not sent. Fix the build errors first.\n%s",
             text,
@@ -560,7 +607,7 @@ class DtEdiMessage(models.Model):
                 _transaction_set, errors, _po = safe._compose_855(safe.sale_order_id, trading)
             elif self.document_type == '856' and safe.picking_id:
                 _transaction_set, errors, _po = safe._compose_856(
-                    safe.picking_id, safe.sale_order_id, trading,
+                    safe.picking_id, safe.sale_order_id, trading, allocate_sscc=False,
                 )
             elif self.document_type == '810' and safe.invoice_id:
                 orders = safe.invoice_id.invoice_line_ids.sale_line_ids.order_id
@@ -626,55 +673,100 @@ class DtEdiMessage(models.Model):
         """Move a stuck Sending document to Unknown. It is not sent again."""
         self._check_edi_manager()
         for message in self:
-            if message.direction != 'out' or message.state != 'sending':
+            message._mark_stuck_sending(manual=True)
+        return True
+
+    def _sending_timeout_minutes(self):
+        """Minutes before a Sending document is stuck. Invalid values use 10."""
+        raw = self.env['ir.config_parameter'].sudo().get_param('dt_edi_orderful.sending_timeout_minutes')
+        if raw in (False, None, ''):
+            return 10
+        try:
+            minutes = int(str(raw).strip())
+        except (TypeError, ValueError):
+            minutes = None
+        if minutes is None or minutes < 1 or minutes > 1440:
+            _logger.warning(
+                "dt_edi_orderful.sending_timeout_minutes=%r is not an integer between 1 and 1440; using 10.",
+                raw,
+            )
+            return 10
+        return minutes
+
+    def _send_row_is_locked(self):
+        """True when another transaction holds this row, as a send does during POST."""
+        from psycopg2.errors import LockNotAvailable
+        try:
+            self.env.cr.execute('SAVEPOINT dt_edi_send_lock')
+            self.env.cr.execute(
+                "SELECT id FROM dt_edi_message WHERE id = %s FOR UPDATE NOWAIT",
+                [self.id],
+            )
+            self.env.cr.execute('ROLLBACK TO SAVEPOINT dt_edi_send_lock')
+            return False
+        except LockNotAvailable:
+            self.env.cr.execute('ROLLBACK TO SAVEPOINT dt_edi_send_lock')
+            return True
+
+    def _mark_stuck_sending(self, manual=False):
+        """Move one Sending document to Unknown when it is stuck and not in flight."""
+        self.ensure_one()
+        if self.direction != 'out' or self.state != 'sending':
+            if manual:
                 raise UserError(_("Only a document stuck in Sending can be marked Unknown."))
-            message._durable_write({
-                'state': 'unknown',
-                'error_kind': 'transport',
-                'sending_since': False,
-                'error_text': _(
-                    "Marked Unknown by %(user)s. The previous send may have reached Orderful. It was not sent again.",
-                    user=self.env.user.display_name,
-                ),
-            }, chatter=_(
-                "Marked Unknown by %(user)s. The previous send may have reached Orderful. It was not sent again.",
-                user=self.env.user.display_name,
-            ))
+            return False
+        if self._send_row_is_locked():
+            if manual:
+                raise UserError(_(
+                    "A send is still in progress. Mark Unknown was refused so the document is not sent twice."
+                ))
+            return False
+        minutes = self._sending_timeout_minutes()
+        deadline = fields.Datetime.now() - timedelta(minutes=minutes)
+        since = self.sending_since
+        if since and since >= deadline:
+            if manual:
+                raise UserError(_(
+                    "This send started less than %(minutes)s minutes ago. Mark Unknown is only for a stuck send.",
+                    minutes=minutes,
+                ))
+            return False
+        if not since and not manual and (not self.write_date or self.write_date >= deadline):
+            return False
+        note = _(
+            "Marked Unknown by %(user)s. The previous send may have reached Orderful. It was not sent again.",
+            user=self.env.user.display_name,
+        ) if manual else _(
+            "This send was left in Sending and was marked Unknown. It was not sent again.",
+        )
+        self._durable_write({
+            'state': 'unknown',
+            'error_kind': 'transport',
+            'sending_since': False,
+            'error_text': note,
+        }, chatter=note)
         return True
 
     @api.model
     def _recover_stuck_sending(self):
         """Move Sending documents older than the configured minutes to Unknown.
 
-        Nothing is sent again. Unknown still needs Resolve or Force resend.
+        A missing claim timestamp uses write_date. A row locked by a send that
+        is still in flight is left alone. Nothing is sent again.
         """
-        raw = self.env['ir.config_parameter'].sudo().get_param('dt_edi_orderful.sending_timeout_minutes')
-        try:
-            minutes = int(raw) if raw not in (False, None, '') else 10
-        except (TypeError, ValueError):
-            minutes = 10
-        if minutes < 1:
-            minutes = 10
+        minutes = self._sending_timeout_minutes()
         deadline = fields.Datetime.now() - timedelta(minutes=minutes)
         stuck = self.sudo().search([
             ('state', '=', 'sending'),
-            ('sending_since', '!=', False),
-            ('sending_since', '<', deadline),
+            '|',
+            '&', ('sending_since', '=', False), ('write_date', '<', deadline),
+            '&', ('sending_since', '!=', False), ('sending_since', '<', deadline),
         ])
+        recovered = self.browse()
         for message in stuck:
-            message._durable_write({
-                'state': 'unknown',
-                'error_kind': 'transport',
-                'sending_since': False,
-                'error_text': _(
-                    "This send was left in Sending for more than %(minutes)s minutes and was marked Unknown. It was not sent again.",
-                    minutes=minutes,
-                ),
-            }, chatter=_(
-                "This send was left in Sending for more than %(minutes)s minutes and was marked Unknown. It was not sent again.",
-                minutes=minutes,
-            ))
-        return stuck
+            if message._mark_stuck_sending(manual=False):
+                recovered |= message
+        return recovered
 
     def action_resolve_sent(self):
         """Mark an uncertain document as sent without calling Orderful.

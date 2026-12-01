@@ -108,9 +108,18 @@ class TestLiveRoundFour(OrderfulCase):
         self.assertIn('Force resend', str(refused.exception))
         self.assertEqual(message.state, 'unknown')
 
-        fresh.with_user(self.edi_user).action_mark_unknown()
-        fresh.invalidate_recordset()
-        self.assertEqual(fresh.state, 'unknown')
+        with self.assertRaises(UserError) as inflight:
+            fresh.with_user(self.edi_user).action_mark_unknown()
+        self.assertIn('stuck', str(inflight.exception).lower())
+        self.assertEqual(fresh.state, 'sending')
+        stuck = fresh.copy({
+            'state': 'sending',
+            'sending_since': fields.Datetime.now() - timedelta(minutes=30),
+            'payload': '{}',
+        })
+        stuck.with_user(self.edi_user).action_mark_unknown()
+        stuck.invalidate_recordset()
+        self.assertEqual(stuck.state, 'unknown')
         self.assertFalse(posts)
 
     def test_build_errors_are_not_posted(self):

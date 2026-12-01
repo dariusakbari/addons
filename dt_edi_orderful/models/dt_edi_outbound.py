@@ -186,13 +186,28 @@ class DtEdiMessageOutbound(models.Model):
             self.message_post(body='\n'.join(str(error) for error in fatal))
 
     def _keep_rejected_attempt(self):
-        """Copy the rejected payload and control numbers, then free the live document."""
+        """Copy the rejected payload and control numbers, then free the live document.
+
+        The Orderful id is cleared and flushed before the prior row is inserted.
+        Otherwise the unique check still sees the id on this document and the
+        insert fails with no prior attempt saved.
+        """
         self.ensure_one()
         safe = self.sudo()
-        old_tx = safe.orderful_transaction_id
+        old_tx = safe.orderful_transaction_id or False
+        old_payload = safe.payload
+        old_control = safe.control_number
+        old_group = safe.group_control_number
+        old_sscc = safe.sscc_mark
         if old_tx:
             self._write_unlocked({'orderful_transaction_id': False})
-        return self.sudo().create({
+            self.env.flush_all()
+            self.env.cr.execute(
+                "UPDATE dt_edi_message SET orderful_transaction_id = NULL WHERE id = %s",
+                [self.id],
+            )
+            self.invalidate_recordset(['orderful_transaction_id'])
+        prior = self.sudo().create({
             'name': _("%s prior attempt") % (safe.name or _('EDI')),
             'direction': 'out',
             'document_type': safe.document_type,
@@ -205,16 +220,17 @@ class DtEdiMessageOutbound(models.Model):
             'picking_id': safe.picking_id.id,
             'invoice_id': safe.invoice_id.id,
             'po_number': safe.po_number,
-            'control_number': safe.control_number,
-            'group_control_number': safe.group_control_number,
-            'sscc_mark': safe.sscc_mark,
-            'payload': safe.payload,
+            'control_number': old_control,
+            'group_control_number': old_group,
+            'sscc_mark': old_sscc,
+            'payload': old_payload,
             'error_kind': safe.error_kind,
             'error_text': safe.error_text,
             'orderful_transaction_id': old_tx or False,
             'related_message_id': self.id,
             'delivery_state': 'none',
         })
+        return prior
 
     @api.model
     def _seal(self, trading, code, transaction_set):
@@ -367,7 +383,7 @@ class DtEdiMessageOutbound(models.Model):
             }],
         }
 
-    def _compose_856(self, picking, order, trading):
+    def _compose_856(self, picking, order, trading, allocate_sscc=True):
         errors = []
         po_number = (order.client_order_ref or '').strip() if order else ''
         if not order:
@@ -438,11 +454,19 @@ class DtEdiMessageOutbound(models.Model):
         if not items:
             errors.append(_("The delivery has no done quantities."))
         if trading.asn_structure == 'tare':
-            try:
-                mark = picking.company_id._dt_edi_next_sscc_mark()
-            except UserError as err:
-                errors.append(str(err))
-                mark = ''
+            mark = ''
+            if allocate_sscc:
+                try:
+                    mark = picking.company_id._dt_edi_next_sscc_mark()
+                except UserError as err:
+                    errors.append(str(err))
+            else:
+                prefix = (picking.company_id.dt_edi_gs1_prefix or '').strip()
+                if not prefix:
+                    errors.append(_(
+                        "Set the GS1 company prefix on %(company)s before building an SSCC.",
+                        company=picking.company_id.display_name,
+                    ))
             tare = {
                 'hierarchicalLevel': [self._hl(next_id, order_hl, 'T')],
             }
