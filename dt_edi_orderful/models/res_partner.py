@@ -27,11 +27,19 @@ class ResPartner(models.Model):
 
     @api.model
     def _normalize_edi_store_number(self, value):
-        """Strip, collapse whitespace, and case-fold a store number."""
+        """Compare store numbers without spaces or leading zeros.
+
+        ``0758``, ``758`` and ``00758`` are the same store. The saved value is
+        left as entered.
+        """
         if not value:
             return False
-        text = re.sub(r'\s+', ' ', str(value).strip()).casefold()
-        return text or False
+        text = re.sub(r'\s+', '', str(value).strip()).casefold()
+        if not text:
+            return False
+        if text.isdigit():
+            text = text.lstrip('0') or '0'
+        return text
 
     @api.constrains('dt_edi_store_number', 'parent_id')
     def _check_dt_edi_store_number(self):

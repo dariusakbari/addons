@@ -1,4 +1,5 @@
 # License OPL-1. See the module manifest license key.
+import re
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -614,10 +615,72 @@ class DtEdiPartner(models.Model):
             if glns:
                 return (self.ship_to_id_qualifier, glns[0])
         if self.ship_to_match == 'store_number' and partner.dt_edi_store_number:
-            return (self.ship_to_id_qualifier, partner.dt_edi_store_number)
+            return (self.ship_to_id_qualifier, self._outbound_store_number(partner))
         if self.ship_to_match == 'partner_ref' and partner.ref:
             return (self.ship_to_id_qualifier, partner.ref.strip())
         return None
+
+    store_number_pad = fields.Integer(
+        string="Store number width",
+        default=0,
+        help="Zero-pad a numeric store number to this width on outbound documents. "
+             "The Loblaw DSD preset uses 5. Matching still treats 0758, 758 and 00758 as the same store.",
+    )
+    send_primary_product_id_only = fields.Boolean(
+        string="Send only the first product id",
+        help="When on, the 856 and 810 send one product qualifier. Loblaw's map lists UK only.",
+    )
+    send_bol_ref = fields.Boolean(
+        string="Send bill of lading REF BM",
+        help="856 shipment level. Loblaw's map, page 3, requires REF*BM.",
+    )
+    send_shipment_dates = fields.Boolean(
+        string="Send shipped and estimated delivery dates",
+        help="856 shipment DTM 011 and 017. Loblaw's map, page 3.",
+    )
+    send_item_detail = fields.Boolean(
+        string="Send item description and pack",
+        help="856 PID and PO4. Loblaw's map, pages 5 and 6.",
+    )
+    send_line_tax = fields.Boolean(
+        string="Send line tax",
+        help="810 item TXI. Loblaw's map, page 4, when a line has a mapped tax.",
+    )
+    tax_line_relationship = fields.Char(
+        string="Line tax relationship",
+        default='A',
+        help="TXI07 on an item. Loblaw DSD uses A (Add) except Wholesale Club and Independent/Affiliate invoices.",
+    )
+    send_po_date = fields.Boolean(
+        string="Send PO date",
+        help="810 BIG03. Loblaw's map, page 2, required when a DSD purchase order was issued.",
+    )
+    send_delivery_dtm = fields.Boolean(
+        string="Send delivery date",
+        help="810 DTM 002. Loblaw's map, page 3, for direct-store suppliers.",
+    )
+    expired_lot_policy = fields.Selection(
+        [('block', 'Block the 856'), ('warn', 'Warn and still build')],
+        string="Expired lot",
+        default='block',
+        required=True,
+    )
+    stale_expiry_policy = fields.Selection(
+        [('reject', 'Reject the date'), ('omit', 'Omit the date and warn')],
+        string="Expiry close to lot creation",
+        default='reject',
+        required=True,
+        help="A best-before within one day of the lot's creation date is not trusted.",
+    )
+
+    def _outbound_store_number(self, partner):
+        """Strip whitespace, then zero-pad a numeric store number for the outbound document."""
+        self.ensure_one()
+        text = re.sub(r'\s+', '', (partner.dt_edi_store_number or '').strip())
+        width = int(self.store_number_pad or 0)
+        if width and text.isdigit():
+            text = text.zfill(width)
+        return text
 
     def _hierarchy_code(self):
         self.ensure_one()
@@ -627,10 +690,25 @@ class DtEdiPartner(models.Model):
             return '0001'
         return '0004'
 
-    def action_apply_loblaw_dsd(self):
-        """Fill this partner with the published Loblaw DSD choices. Every value stays editable."""
+    def action_open_loblaw_preset(self):
         self.ensure_one()
-        self.write({
+        return {
+            'type': 'ir.actions.act_window',
+            'name': _('Apply Loblaw DSD'),
+            'res_model': 'dt.edi.loblaw.preset',
+            'view_mode': 'form',
+            'target': 'new',
+            'context': {'default_partner_id': self.id},
+        }
+
+    def action_apply_loblaw_dsd(self):
+        """Fill this partner from the published Loblaw DSD maps. Every value stays editable.
+
+        The previous values are posted on the chatter before they are replaced.
+        Production date 405 is not promised: it is sent only when a lot has that date.
+        """
+        self.ensure_one()
+        values = {
             'enable_850': True,
             'enable_855': False,
             'enable_856': True,
@@ -644,26 +722,52 @@ class DtEdiPartner(models.Model):
             'ship_to_match': 'store_number',
             'ship_to_id_qualifier': '92',
             'send_store_number_ref': True,
+            'store_number_pad': 5,
+            'send_primary_product_id_only': True,
             'department_ref_qualifier': 'DP',
             'asn_structure': 'tare',
             'asn_hierarchy_code': '0001',
             'asn_purpose_code': 'ZZ',
+            'asn_root_parent': False,
+            'asn_transport_method': False,
             'asn_pack_mark_qualifier': 'GM',
             'include_lot_expiry': True,
             'lot_ref_qualifier': 'LT',
-            'expiry_date_qualifier': '036',
-            'asn_item_date': 'both',
+            'expiry_date_qualifier': '511',
+            'asn_item_date': 'expiration',
+            'send_bol_ref': True,
+            'send_shipment_dates': True,
+            'send_item_detail': True,
             'include_tax': True,
-            'tax_type_code': 'GS',
+            'tax_type_code': 'BE',
+            'send_line_tax': True,
+            'tax_line_relationship': 'A',
+            'send_po_date': True,
+            'send_delivery_dtm': True,
+            'expired_lot_policy': 'block',
+            'stale_expiry_policy': 'reject',
             'guide_notes': (
-                "Loblaw DSD preset from the public 5010 VICS maps (SPS, January/February 2023) "
-                "and Orderful's public partner outline. 855 stays available and is off. "
+                "Loblaw DSD preset from the public 5010 VICS maps. "
+                "855 stays available and is off. Item dates use expiration 511 when the lot has one. "
+                "Production date 405 is sent only when a lot actually has that date. "
                 "Unconfirmed: ISA id LCLPEDI vs LCLPRODEDI, PO length 9 vs 10, the department number, "
                 "REF*DP for No Frills, and one MAN for several SKUs."
             ),
-        })
-        self.message_post(body=_(
-            "Loblaw DSD choices were applied. They can still be edited on this partner."
+        }
+        changes = []
+        for name, new in values.items():
+            old = self[name]
+            if old != new:
+                label = self._fields[name].string
+                changes.append(_(
+                    "%(field)s: %(old)s → %(new)s",
+                    field=label,
+                    old=old if old not in (False, None, '') else _('(empty)'),
+                    new=new if new not in (False, None, '') else _('(empty)'),
+                ))
+        self.write(values)
+        self.message_post(body='\n'.join(str(line) for line in changes) or _(
+            "Loblaw DSD choices were already set."
         ))
         return True
 

@@ -115,20 +115,40 @@ Credit notes are not built.
 
 ## Loblaw DSD
 
-**Apply Loblaw DSD** on a trading partner fills the choices from Loblaw's public 5010 VICS maps (SPS Commerce, January and February 2023) and Orderful's public partner outline. Every value stays editable.
+**Apply Loblaw DSD** opens a confirmation and then fills the partner. The previous values are written on the chatter. Every value stays editable.
 
-The published DSD set is an inbound 850, an outbound 856 and 810, and inbound 997 and 864. The 855 stays in the connector and is left off. A case line uses qualifier `UK` and the 14-digit case GTIN. The ship-to is the store number (`N1` qualifier `92`, and `REF*IT` when that option is on). The 856 uses purpose `ZZ`, hierarchy `0001`, one tare for the delivery, and one SSCC-18 in `MAN` (`00` plus the 18 digits). Lot numbers are `REF*LT`. The item date follows the partner's choice: expiration (`036`, from `expiration_date` or `use_date` when product_expiry is installed) and/or production (`405`, from `production_date` when that field exists). The 810 can send `REF*DP`, `REF*IT`, the vendor number, and a summary `TXI` with the GST/HST registration and relationship code `O`.
+Ontario products are either 13% HST or 0% exempt. HST is tax type `BE` (810 map, pages 4 and 6). It is never sent as `GS`. A 0% exempt line has no TXI: the map says TXI is mandatory only when a tax applies (page 4 for the line, page 6 for the summary), and the type list has no exempt code. A mixed invoice therefore has one summary `TXI*BE` for the HST dollars only.
 
-The SSCC comes from the company GS1 prefix, a one-digit extension, and the `dt.edi.sscc` sequence, with a GS1 check digit.
+Production date `405` is sent only when a lot has `production_date`. The preset does not turn that on. Community lots do not carry a production date.
+
+### Map choices
+
+| Choice | Map |
+| --- | --- |
+| BSN01 `ZZ`, BSN05 `0001` | 856 pages 2–3 |
+| Shipment HL has no parent (`HL*1**S`) | 856 page 3 lists HL01 and HL03 only |
+| `REF*BM` bill of lading on the shipment | 856 page 3 |
+| DTM `011` shipped and `017` estimated delivery | 856 page 3 |
+| One tare (`T`) and one `MAN*GM` of 20 digits | 856 pages 5 and 8 |
+| LIN qualifier `UK` only, 14-digit case GTIN | 856 page 5; 810 page 4 |
+| No TD5. The preset clears the transport method | 856 map has no TD5 |
+| `PID` (F / 08) and `PO4` pack count | 856 pages 5–6 |
+| Lot `REF*LT`; expiry DTM `511`; production DTM `405` only when the date exists | 856 page 6 |
+| `CTT` equals the number of HL segments | 856 page 6 |
+| Store number `N1*92` and `REF*IT`, zero-padded to 5 on output | 856 pages 3–4; 810 page 3 |
+| BIG03 PO date (`date1`) | 810 page 2 |
+| DTM `002` delivery date | 810 page 3 |
+| `REF*DP` department when the order or partner has one | 810 page 3 |
+| Summary TXI relationship `O` and the GST/HST registration on `BE` | 810 page 6 |
+| Line TXI relationship `A` when line tax is on | 810 page 4 |
 
 ### Still unconfirmed
 
 1. ISA id `LCLPEDI` versus `LCLPRODEDI`.
 2. Purchase-order length, 9 digits versus 10.
-3. The department number itself. `REF*DP` is in the map for Independent and Affiliated DSD. Whether No Frills uses it is not confirmed.
-4. One `MAN` for several SKUs. The published 856 example uses a single tare for the whole ASN. A banner that wants one SSCC per pallet is not confirmed.
-5. 855 is not in the DSD set. It remains available and defaults to off.
-6. Carrier SCAC, bill of lading, and the exact tax type (`GS` versus `BE`) for a given registration.
+3. The department number itself. Whether No Frills uses `REF*DP` is not confirmed.
+4. One `MAN` for several SKUs. The published example uses one tare. A banner that wants one SSCC per pallet is not confirmed.
+5. Line-tax relationship `A` versus `O` for Wholesale Club and Independent/Affiliate invoices. The preset uses `A`.
 
 ## Open questions for the Loblaw guide
 

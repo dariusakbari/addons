@@ -1,6 +1,7 @@
 # License OPL-1. See the module manifest license key.
 import json
-from datetime import datetime
+import re
+from datetime import datetime, timedelta
 
 from odoo import _, api, fields, models
 from odoo.exceptions import UserError
@@ -72,26 +73,32 @@ class DtEdiMessageOutbound(models.Model):
         if existing:
             return existing
         transaction_set, errors, po_number = composer()
-        body, seal_errors, control = self._seal(trading, document_type, transaction_set)
+        body, seal_errors, control, group_control = self._seal(trading, document_type, transaction_set)
         errors = list(errors) + list(seal_errors)
+        fatal = [error for error in errors if not str(error).startswith('Warning:')]
+        warnings = [str(error).split(':', 1)[1].strip() for error in errors if str(error).startswith('Warning:')]
         values = {
             'direction': 'out',
             'document_type': document_type,
-            'state': 'error' if errors else 'ready',
+            'state': 'error' if fatal else 'ready',
             'partner_id': trading.partner_id.id,
             'trading_partner_id': trading.id,
             'company_id': company.id if company else trading.company_id.id,
             'po_number': po_number or False,
             'control_number': control,
+            'group_control_number': group_control,
+            'sscc_mark': _sscc_from_transaction_set(transaction_set),
             'payload': json.dumps(body, indent=2),
-            'error_text': '\n'.join(errors) if errors else False,
+            'error_text': '\n'.join(str(error) for error in fatal) if fatal else False,
             'delivery_state': 'none',
         }
         for field_name, record in links.items():
             values[field_name] = record.id if record else False
         message = self.sudo().create(values)
-        if errors:
-            message._set_error(errors)
+        if warnings:
+            message.message_post(body='\n'.join(warnings))
+        if fatal:
+            message._set_error(fatal)
             if document_type == '855' and trading.require_855 and links.get('sale_order_id'):
                 links['sale_order_id'].message_post(body=_(
                     "The 855 is required for this customer and could not be built. The sales order was still confirmed."
@@ -126,24 +133,30 @@ class DtEdiMessageOutbound(models.Model):
             transaction_set, errors, po_number = self._compose_810(self.invoice_id, orders, trading)
         else:
             raise UserError(_("This document is not linked to a record that can be rebuilt."))
-        body, seal_errors, control = self._seal(trading, self.document_type, transaction_set)
+        body, seal_errors, control, group_control = self._seal(trading, self.document_type, transaction_set)
         errors = list(errors) + list(seal_errors)
+        fatal = [error for error in errors if not str(error).startswith('Warning:')]
+        warnings = [str(error).split(':', 1)[1].strip() for error in errors if str(error).startswith('Warning:')]
         self.write({
             'payload': json.dumps(body, indent=2),
             'control_number': control,
+            'group_control_number': group_control,
+            'sscc_mark': _sscc_from_transaction_set(transaction_set),
             'po_number': po_number or False,
-            'state': 'error' if errors else 'ready',
-            'error_text': '\n'.join(errors) if errors else False,
+            'state': 'error' if fatal else 'ready',
+            'error_text': '\n'.join(str(error) for error in fatal) if fatal else False,
         })
-        if errors:
-            self.message_post(body='\n'.join(errors))
+        if warnings:
+            self.message_post(body='\n'.join(warnings))
+        if fatal:
+            self.message_post(body='\n'.join(str(error) for error in fatal))
 
     @api.model
     def _seal(self, trading, code, transaction_set):
         client = OrderfulClient(self.env)
         settings = client.params()
-        control = self.env['ir.sequence'].next_by_code('dt.edi.orderful.control') or '1'
-        control = str(control).zfill(4)[-9:]
+        control = self._next_control_number(trading, 'control_number')
+        group_control = self._next_control_number(trading, 'group_control_number')
         ordered = {
             'transactionSetHeader': [{
                 'transactionSetIdentifierCode': code,
@@ -164,9 +177,48 @@ class DtEdiMessageOutbound(models.Model):
             'stream': trading._stream() if trading else settings['stream'],
             'sender': {'isaId': settings['sender_id']},
             'receiver': {'isaId': trading.orderful_isa_id if trading else ''},
+            'groupControlNumber': group_control,
             'message': {'transactionSets': [ordered]},
         }
-        return body, errors, control
+        return body, errors, control, group_control
+
+    def _next_control_number(self, trading, field_name):
+        """Allocate an ST02 or GS06 that this trading partner has not used."""
+        for _attempt in range(8):
+            number = self._next_control_value()
+            if not trading or not self.search_count([
+                ('direction', '=', 'out'),
+                ('trading_partner_id', '=', trading.id),
+                (field_name, '=', number),
+            ]):
+                return number
+        raise UserError(_("Could not allocate a unique EDI control number for this trading partner."))
+
+    def _next_control_value(self):
+        sequence = self.env['ir.sequence'].sudo().search([
+            ('code', '=', 'dt.edi.orderful.control'),
+        ], limit=1)
+        if not sequence:
+            self.env.cr.execute("""
+                SELECT COALESCE(MAX(value), 0) FROM (
+                    SELECT NULLIF(regexp_replace(control_number, '\\D', '', 'g'), '')::bigint AS value
+                      FROM dt_edi_message
+                     WHERE control_number IS NOT NULL
+                    UNION ALL
+                    SELECT NULLIF(regexp_replace(group_control_number, '\\D', '', 'g'), '')::bigint
+                      FROM dt_edi_message
+                     WHERE group_control_number IS NOT NULL
+                ) numbers
+            """)
+            nxt = int(self.env.cr.fetchone()[0] or 0) + 1
+            sequence = self.env['ir.sequence'].sudo().create({
+                'name': 'EDI transaction control number',
+                'code': 'dt.edi.orderful.control',
+                'padding': 4,
+                'number_next': nxt,
+                'company_id': False,
+            })
+        return str(sequence.next_by_id()).zfill(4)[-9:]
 
     def _compose_855(self, order, trading):
         errors = []
@@ -283,6 +335,19 @@ class DtEdiMessageOutbound(models.Model):
             'dateTimeQualifier': '011',
             'date': x12_date(done),
         }]
+        if trading.send_shipment_dates:
+            estimated = trading.localize(picking.scheduled_date or picking.date_done or fields.Datetime.now())
+            shipment['dateTimeReference'].append({
+                'dateTimeQualifier': '017',
+                'date': x12_date(estimated),
+            })
+        if trading.send_bol_ref:
+            bol = re.sub(r'\s+', '', (picking.name or ''))[:20]
+            if bol:
+                shipment['referenceInformation'] = [{
+                    'referenceIdentificationQualifier': 'BM',
+                    'referenceIdentification': bol,
+                }]
         parties = [party_loop('SF', picking.company_id.partner_id)]
         if order and order.partner_shipping_id:
             parties.append(party_loop(
@@ -349,6 +414,7 @@ class DtEdiMessageOutbound(models.Model):
                 levels.append(self._item_level(trading, item, order_hl, next_id, errors))
                 next_id += 1
         transaction_set['HL_loop'] = levels
+        transaction_set['transactionTotals'] = [{'numberOfLineItems': str(len(levels))}]
         return transaction_set, errors, po_number
 
     def _hl(self, identifier, parent, code):
@@ -384,7 +450,7 @@ class DtEdiMessageOutbound(models.Model):
             lines = move.move_line_ids.filtered(lambda line: line.quantity)
             if trading.include_lot_expiry and lines:
                 for move_line in lines:
-                    items.append(self._item_from_move_line(move, move_line, case, trading))
+                    items.append(self._item_from_move_line(move, move_line, case, trading, errors))
             else:
                 quantity, _price = self._case_qty_price(move.quantity, 0.0, move.product_uom, case)
                 self._note_partial_case(trading, quantity, move.product_id.display_name, errors)
@@ -405,9 +471,14 @@ class DtEdiMessageOutbound(models.Model):
             return trading._case_uom_for_sale_line(line)
         return trading._resolve_case_uom(move.product_id)
 
-    def _item_from_move_line(self, move, move_line, case, trading):
+    def _item_from_move_line(self, move, move_line, case, trading, errors):
         uom = move_line.product_uom_id or move.product_uom
         quantity, _price = self._case_qty_price(move_line.quantity, 0.0, uom, case)
+        label = move.product_id.display_name
+        if move_line.lot_id:
+            label = "%s lot %s" % (label, move_line.lot_id.name)
+        self._note_partial_case(trading, quantity, label, errors)
+        self._check_lot_dates(move, move_line, trading, errors)
         pack = move_line.result_package_id
         pack_key = pack.name if pack else (move.picking_id.name or 'SHIPMENT')
         lot = move_line.lot_id
@@ -453,16 +524,62 @@ class DtEdiMessageOutbound(models.Model):
         )
         choice = trading.asn_item_date or 'expiration'
         dates = []
-        if choice in ('expiration', 'both') and expiration:
-            dates.append((trading.expiry_date_qualifier or '036', expiration))
+        if choice in ('expiration', 'both') and expiration and not self._expiry_is_untrusted(lot, expiration, trading):
+            dates.append((trading.expiry_date_qualifier or '511', expiration))
         if choice in ('production', 'both') and production:
             dates.append(('405', production))
         return dates
 
+    def _expiry_is_untrusted(self, lot, expiration, trading):
+        """True when the date is within a day of the lot's creation and the policy omits it."""
+        if trading.stale_expiry_policy != 'omit' or not lot or not lot.create_date or not expiration:
+            return False
+        created = fields.Datetime.to_datetime(lot.create_date)
+        moment = expiration if isinstance(expiration, datetime) else datetime.combine(expiration, datetime.min.time())
+        if moment.tzinfo:
+            moment = moment.replace(tzinfo=None)
+        return abs(moment - created) <= timedelta(days=1)
+
+    def _check_lot_dates(self, move, move_line, trading, errors):
+        lot = move_line.lot_id
+        if not lot:
+            return
+        expiration = self._lot_date(lot, 'expiration_date', trading) or self._lot_date(lot, 'use_date', trading)
+        ship = trading.localize(move.picking_id.date_done or move.picking_id.scheduled_date or fields.Datetime.now())
+        ship_day = ship.date() if isinstance(ship, datetime) else ship
+        if expiration and ship_day and expiration < ship_day:
+            text = _(
+                "%(product)s lot %(lot)s expires %(expiry)s, before the ship date %(ship)s.",
+                product=move.product_id.display_name,
+                lot=lot.name,
+                expiry=expiration,
+                ship=ship_day,
+            )
+            if trading.expired_lot_policy == 'warn':
+                errors.append('Warning: ' + str(text))
+            else:
+                errors.append(text)
+        raw_expiration = False
+        if lot and 'expiration_date' in lot._fields:
+            raw_expiration = lot.expiration_date
+        if raw_expiration and lot.create_date:
+            created = fields.Datetime.to_datetime(lot.create_date)
+            moment = fields.Datetime.to_datetime(raw_expiration)
+            if abs(moment - created) <= timedelta(days=1):
+                text = _(
+                    "%(product)s lot %(lot)s has an expiration within a day of when the lot was created, so the date is not trusted.",
+                    product=move.product_id.display_name,
+                    lot=lot.name,
+                )
+                if trading.stale_expiry_policy == 'omit':
+                    errors.append('Warning: ' + str(text))
+                else:
+                    errors.append(text)
+
     def _store_number_ref(self, order, trading):
         if not trading.send_store_number_ref or not order or not order.partner_shipping_id:
             return None
-        number = order.partner_shipping_id.dt_edi_store_number
+        number = trading._outbound_store_number(order.partner_shipping_id)
         if not number:
             return None
         return {
@@ -472,6 +589,8 @@ class DtEdiMessageOutbound(models.Model):
 
     def _item_level(self, trading, item, parent, identifier, errors):
         pairs = trading._product_id_pairs(item['product'], item.get('case_uom'))
+        if trading.send_primary_product_id_only:
+            pairs = pairs[:1]
         if not pairs:
             errors.append(_(
                 "%(product)s has no product identifier for this customer.",
@@ -503,6 +622,19 @@ class DtEdiMessageOutbound(models.Model):
                 {'dateTimeQualifier': qualifier, 'date': x12_date(value)}
                 for qualifier, value in item_dates
             ]
+        if trading.send_item_detail:
+            case = item.get('case_uom')
+            pack = '1'
+            if case and case.relative_factor:
+                pack = str(int(case.relative_factor)) if float(case.relative_factor).is_integer() else format_qty(case.relative_factor)
+            level['itemPhysicalDetails'] = [{'pack': pack}]
+            level['PID_loop'] = [{
+                'productItemDescription': [{
+                    'itemDescriptionTypeCode': 'F',
+                    'productProcessCharacteristicCode': '08',
+                    'description': (item['product'].display_name or '')[:80],
+                }],
+            }]
         return level
 
     def _compose_810(self, invoice, orders, trading):
@@ -519,16 +651,25 @@ class DtEdiMessageOutbound(models.Model):
         invoice_number = invoice.name if invoice.name and invoice.name != '/' else ''
         if not invoice_number:
             errors.append(_("The invoice has no number yet. Post it before building the 810."))
-        elif len(invoice_number) > 22:
-            errors.append(_("The invoice number is longer than 22 characters."))
-        transaction_set = {
-            'beginningSegmentForInvoice': [{
-                'date': x12_date(invoice.invoice_date or fields.Date.context_today(invoice)),
-                'invoiceNumber': (invoice_number or '')[:22],
-                'purchaseOrderNumber': po_number[:22],
-                'transactionSetPurposeCode': '00',
-            }],
+        elif len(invoice_number) > 16:
+            errors.append(_("The invoice number is longer than 16 characters. Loblaw's 810 map, page 2, allows 16."))
+        big = {
+            'date': x12_date(invoice.invoice_date or fields.Date.context_today(invoice)),
+            'invoiceNumber': (invoice_number or '')[:16],
+            'purchaseOrderNumber': po_number[:22],
+            'transactionSetPurposeCode': '00',
         }
+        order_for_date = orders[:1]
+        if trading.send_po_date and order_for_date and order_for_date.date_order:
+            big['date1'] = x12_date(order_for_date.date_order)
+        transaction_set = {'beginningSegmentForInvoice': [big]}
+        if trading.send_delivery_dtm:
+            delivery = self._delivery_date(invoice, order_for_date, trading)
+            if delivery:
+                transaction_set['dateTimeReference'] = [{
+                    'dateTimeQualifier': '002',
+                    'date': x12_date(delivery),
+                }]
         order = orders[:1]
         references = []
         department = (order.dt_edi_department if order else '') or trading.department_number
@@ -570,6 +711,8 @@ class DtEdiMessageOutbound(models.Model):
                 if sale_line else trading._resolve_case_uom(line.product_id)
             )
             pairs = trading._product_id_pairs(line.product_id, case_uom)
+            if trading.send_primary_product_id_only:
+                pairs = pairs[:1]
             if not pairs:
                 errors.append(_(
                     "%(product)s has no product identifier for this customer.",
@@ -585,7 +728,7 @@ class DtEdiMessageOutbound(models.Model):
                 'unitPrice': format_price(price, places),
             }
             apply_product_identifiers(baseline, pairs)
-            loops.append({
+            item_loop = {
                 'baselineItemDataInvoice': [baseline],
                 'PID_loop': [{
                     'productItemDescription': [{
@@ -593,7 +736,15 @@ class DtEdiMessageOutbound(models.Model):
                         'description': (line.name or line.product_id.display_name or '')[:80],
                     }],
                 }],
-            })
+            }
+            if trading.send_line_tax:
+                line_taxes = self._line_tax_totals(line)
+                if line_taxes:
+                    item_loop['taxInformation'] = [
+                        self._txi(code, amount, trading, summary=False)
+                        for code, amount in line_taxes.items()
+                    ]
+            loops.append(item_loop)
         transaction_set['IT1_loop'] = loops
         amount = invoice.amount_total if trading.invoice_total_source == 'amount_total' else invoice.amount_untaxed
         if trading.tds_amount_mode == 'decimal':
@@ -603,17 +754,65 @@ class DtEdiMessageOutbound(models.Model):
             places = invoice.currency_id.decimal_places if invoice.currency_id else 2
             amount_text = format_implied_decimals(rounded, places)
         transaction_set['totalMonetaryValueSummary'] = [{'amount': amount_text}]
-        if trading.include_tax and (invoice.amount_tax or trading.gst_hst_number):
-            tax = {
-                'taxTypeCode': trading.tax_type_code or 'GS',
-                'monetaryAmount': format_price(invoice.amount_tax, trading._price_places()),
-                'relationshipCode': 'O',
-            }
-            if trading.gst_hst_number:
-                tax['taxIdentificationNumber'] = trading.gst_hst_number.replace(' ', '')
-            transaction_set['taxInformation'] = [tax]
+        if trading.include_tax:
+            summary = self._invoice_tax_totals(invoice)
+            if summary:
+                transaction_set['taxInformation'] = [
+                    self._txi(code, amount, trading, summary=True)
+                    for code, amount in summary.items()
+                ]
         transaction_set['transactionTotals'] = [{'numberOfLineItems': str(len(loops))}]
         return transaction_set, errors, po_number
+
+    def _delivery_date(self, invoice, order, trading):
+        picking = order.picking_ids.filtered(lambda item: item.state == 'done')[:1] if order else self.env['stock.picking']
+        value = False
+        if picking:
+            value = picking.date_done or picking.scheduled_date
+        elif invoice.invoice_date:
+            value = invoice.invoice_date
+        if not value:
+            return False
+        return trading.edi_date(value) if trading else value
+
+    def _line_tax_totals(self, line):
+        groups = {}
+        if not line.tax_ids:
+            return groups
+        computed = line.tax_ids.compute_all(
+            line.price_unit,
+            currency=line.currency_id,
+            quantity=line.quantity,
+            product=line.product_id,
+            partner=line.partner_id,
+        )
+        for detail in computed['taxes']:
+            tax = line.tax_ids.browse(detail['id'])
+            code = tax._dt_edi_x12_code()
+            if not code:
+                continue
+            groups[code] = groups.get(code, 0.0) + detail['amount']
+        return groups
+
+    def _invoice_tax_totals(self, invoice):
+        groups = {}
+        lines = invoice.invoice_line_ids.filtered(
+            lambda line: line.product_id and line.display_type not in ('line_section', 'line_note', 'line_subsection')
+        )
+        for line in lines:
+            for code, amount in self._line_tax_totals(line).items():
+                groups[code] = groups.get(code, 0.0) + amount
+        return groups
+
+    def _txi(self, code, amount, trading, summary):
+        tax = {
+            'taxTypeCode': code,
+            'monetaryAmount': format_price(amount, trading._price_places()),
+            'relationshipCode': 'O' if summary else (trading.tax_line_relationship or 'A'),
+        }
+        if summary and code in ('BE', 'GS') and trading.gst_hst_number:
+            tax['taxIdentificationNumber'] = trading.gst_hst_number.replace(' ', '')
+        return tax
 
     def _terms_segment(self, invoice, trading):
         term = invoice.invoice_payment_term_id
@@ -653,3 +852,16 @@ class DtEdiMessageOutbound(models.Model):
             return case_qty, price
         case_price = price * (case_uom.factor / uom.factor)
         return case_qty, case_price
+
+
+def _sscc_from_transaction_set(transaction_set):
+    for level in transaction_set.get('HL_loop') or []:
+        if not isinstance(level, dict):
+            continue
+        marks = level.get('marksAndNumbersInformation') or []
+        if isinstance(marks, dict):
+            marks = [marks]
+        for mark in marks:
+            if isinstance(mark, dict) and mark.get('marksAndNumbers'):
+                return str(mark['marksAndNumbers'])
+    return False

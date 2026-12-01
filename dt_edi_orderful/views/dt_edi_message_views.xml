@@ -4,13 +4,14 @@
         <field name="name">dt.edi.message.list</field>
         <field name="model">dt.edi.message</field>
         <field name="arch" type="xml">
-            <list decoration-danger="state == 'error'" decoration-warning="state == 'unknown'" decoration-success="state in ('sent', 'done')">
+            <list decoration-danger="state in ('error', 'rejected')" decoration-warning="state == 'unknown' or ack_flag == 'accepted_errors'" decoration-info="state == 'sending'" decoration-success="state in ('sent', 'done')">
                 <field name="name"/>
                 <field name="direction"/>
                 <field name="document_type"/>
                 <field name="partner_id"/>
                 <field name="po_number"/>
                 <field name="state"/>
+                <field name="ack_flag" optional="show"/>
                 <field name="orderful_transaction_id"/>
                 <field name="company_id" groups="base.group_multi_company"/>
             </list>
@@ -95,6 +96,9 @@
                 <filter name="outbound" string="Outbound" domain="[('direction', '=', 'out')]"/>
                 <filter name="errors" string="Errors" domain="[('state', '=', 'error')]"/>
                 <filter name="unknown" string="Unknown" domain="[('state', '=', 'unknown')]"/>
+                <filter name="sending" string="Sending" domain="[('state', '=', 'sending')]"/>
+                <filter name="rejected" string="Rejected" domain="[('state', '=', 'rejected')]"/>
+                <filter name="accepted_errors" string="Accepted with errors" domain="[('ack_flag', '=', 'accepted_errors')]"/>
                 <filter name="ready" string="Ready" domain="[('state', '=', 'ready')]"/>
                 <group>
                     <filter name="group_document" string="Document" context="{'group_by': 'document_type'}"/>

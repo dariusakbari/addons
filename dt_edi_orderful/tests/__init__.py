@@ -7,3 +7,4 @@ from . import test_regressions
 from . import test_qa
 from . import test_rt
 from . import test_loblaw
+from . import test_rt3

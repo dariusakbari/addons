@@ -269,8 +269,8 @@ class TestLiveSendReview(OrderfulCase):
             other.with_user(self.sales_user).action_resolve_sent()
 
         view = self.env.ref('dt_edi_orderful.dt_edi_message_view_list')
-        self.assertIn("decoration-warning=\"state == 'unknown'\"", view.arch)
-        self.assertIn("decoration-danger=\"state == 'error'\"", view.arch)
+        self.assertIn("state == 'unknown'", view.arch)
+        self.assertIn("state in ('error', 'rejected')", view.arch)
         search = self.env.ref('dt_edi_orderful.dt_edi_message_view_search')
         self.assertIn("('state', '=', 'unknown')", search.arch)
         self.assertIn("('state', '=', 'error')", search.arch)

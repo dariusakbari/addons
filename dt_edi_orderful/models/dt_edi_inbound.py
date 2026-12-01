@@ -27,6 +27,8 @@ from odoo.addons.dt_edi_orderful.tools.x12json import (
 )
 
 _KNOWN_DOCUMENT_TYPES = {'850', '855', '856', '810', '997', '864'}
+# A JSON-RPC client can pass True. Only this object, set by the server, is trusted.
+_INGEST_INLINE = object()
 
 class DtEdiMessageInbound(models.Model):
     _inherit = 'dt.edi.message'
@@ -66,7 +68,8 @@ class DtEdiMessageInbound(models.Model):
         roll it back. A real cursor does the work on a registry cursor and
         commits only that cursor, before Orderful is told the item was retrieved.
         """
-        if self.env.context.get('dt_edi_ingest_inline') or self._caller_commit_is_forbidden():
+        inline = self.env.context.get('dt_edi_ingest_inline')
+        if inline is _INGEST_INLINE or self._caller_commit_is_forbidden():
             return self._ingest_on_this_cursor(transaction, client)
         return self._ingest_via_registry_cursor(transaction, client)
 
@@ -76,7 +79,7 @@ class DtEdiMessageInbound(models.Model):
         cr = registry.cursor()
         try:
             cr.execute("SET lock_timeout = '5s'")
-            env = Environment(cr, self.env.uid, {**self.env.context, 'dt_edi_ingest_inline': True})
+            env = Environment(cr, self.env.uid, {**self.env.context, 'dt_edi_ingest_inline': _INGEST_INLINE})
             message = env['dt.edi.message']._ingest_on_this_cursor(transaction, client)
             message_id = message.id if message else False
         except Exception:
@@ -260,48 +263,141 @@ class DtEdiMessageInbound(models.Model):
             )))
 
     def _process_997(self):
-        """Store a functional acknowledgement and link it to the outbound document when we can."""
+        """Link each AK2 to the outbound ST02, and use AK1 only as a group cross-check."""
         self.ensure_one()
         try:
             payload = json.loads(self.payload or '{}')
         except json.JSONDecodeError:
             payload = {}
-        control = _ack_control_number(payload)
+        gs06, ak9, loops = _ack_responses(payload)
+        notes = []
         linked = self.browse()
-        if control:
-            linked = self.search([
-                ('id', '!=', self.id),
-                ('direction', '=', 'out'),
-                ('control_number', '=', control),
-            ], limit=1)
+        ambiguous = False
+        for item in loops:
+            match, status = self._link_ack_loop(item['st02'], gs06)
+            code = (item.get('code') or ak9 or '').upper()
+            if status == 'ambiguous':
+                ambiguous = True
+                notes.append(_(
+                    "AK2 %(st)s matches more than one outbound document. It was not linked.",
+                    st=item['st02'],
+                ))
+                continue
+            if status != 'one':
+                notes.append(_(
+                    "AK2 %(st)s did not match an outbound document.",
+                    st=item['st02'],
+                ))
+                continue
+            if not linked:
+                linked = match
+            self._apply_ack_code(match, code, item['st02'])
+            notes.append(_(
+                "AK2 %(st)s %(code)s linked to %(document)s.",
+                st=item['st02'],
+                code=code or _("(no code)"),
+                document=match.display_name,
+            ))
         self.write({
             'state': 'done',
             'document_type': '997',
             'related_message_id': linked.id if linked else False,
-            'error_text': False,
-            'control_number': control or self.control_number,
+            'ack_flag': 'ambiguous' if ambiguous else False,
+            'error_text': '\n'.join(notes) if ambiguous else False,
+            'control_number': loops[0]['st02'] if len(loops) == 1 else self.control_number,
+            'group_control_number': gs06 or False,
         })
-        if linked:
-            self.message_post(body=escape(_(
-                "997 acknowledges outbound %(document)s (control %(control)s).",
-                document=linked.display_name,
-                control=control,
-            )))
+        self.message_post(body=escape('\n'.join(str(note) for note in notes) or _(
+            "997 was stored with no AK2 transaction-set response."
+        )))
+
+    def _link_ack_loop(self, st02, gs06):
+        """Return ``(message, status)``. Status is one, none, or ambiguous."""
+        if not st02:
+            return self.browse(), 'none'
+        matches = self.search([
+            ('id', '!=', self.id),
+            ('direction', '=', 'out'),
+            ('trading_partner_id', '=', self.trading_partner_id.id),
+            ('control_number', '=', st02),
+        ])
+        if gs06:
+            checked = matches.filtered(
+                lambda message: not message.group_control_number or message.group_control_number == gs06
+            )
+            if matches and not checked:
+                return self.browse(), 'none'
+            matches = checked
+        if len(matches) > 1:
+            return self.browse(), 'ambiguous'
+        if len(matches) == 1:
+            return matches, 'one'
+        return self.browse(), 'none'
+
+    def _apply_ack_code(self, message, code, st02):
+        """R rejects the outbound document. E and P warn. A is recorded on the chatter."""
+        code = (code or '').upper()
+        if code == 'R':
+            message._write_unlocked({'state': 'rejected', 'ack_flag': 'rejected'})
+            summary = _("EDI 997 rejected %s") % message.display_name
+        elif code in ('E', 'P'):
+            message._write_unlocked({'ack_flag': 'accepted_errors'})
+            summary = _("EDI 997 accepted %s with errors") % message.display_name
         else:
-            self.message_post(body=escape(_(
-                "997 was stored. No outbound document matched control %(control)s.",
-                control=control or _("(none)"),
-            )))
+            summary = _("EDI 997 accepted %s") % message.display_name
+        message.message_post(body=escape(_(
+            "997 code %(code)s for ST02 %(st)s.",
+            code=code or _("(none)"),
+            st=st02,
+        )))
+        if code in ('R', 'E', 'P'):
+            try:
+                message.activity_schedule(
+                    'mail.mail_activity_data_todo',
+                    summary=summary,
+                    note=summary,
+                )
+            except Exception:
+                _logger.exception("Could not schedule a 997 activity for %s", message.id)
 
     def _process_864(self):
-        """Store a text message. It is not a purchase order."""
+        """Store a text message and link it when one outbound document matches a reference."""
         self.ensure_one()
+        try:
+            payload = json.loads(self.payload or '{}')
+        except json.JSONDecodeError:
+            payload = {}
+        linked = self._link_864(payload)
         self.write({
             'state': 'done',
             'document_type': '864',
+            'related_message_id': linked.id if linked else False,
             'error_text': False,
         })
-        self.message_post(body=escape(_("864 text message stored. It was not imported as an order.")))
+        if linked:
+            self.message_post(body=escape(_(
+                "864 text message stored and linked to %s.",
+                linked.display_name,
+            )))
+        else:
+            self.message_post(body=escape(_("864 text message stored. It was not imported as an order.")))
+
+    def _link_864(self, payload):
+        refs = _reference_values(payload)
+        if not refs or not self.trading_partner_id:
+            return self.browse()
+        matches = self.search([
+            ('id', '!=', self.id),
+            ('direction', '=', 'out'),
+            ('trading_partner_id', '=', self.trading_partner_id.id),
+            '|', '|',
+            ('po_number', 'in', refs),
+            ('control_number', 'in', refs),
+            ('group_control_number', 'in', refs),
+        ])
+        if len(matches) == 1:
+            return matches
+        return self.browse()
 
     def _process_850(self):
         """Create one draft sales order, or record every mapping error and create nothing."""
@@ -607,52 +703,68 @@ class DtEdiMessageInbound(models.Model):
                 ))
 
 
-def _ack_control_number(payload):
-    """Best-effort control number from a 997, in Orderful JSON or a loose AK2 shape."""
+def _ack_responses(payload):
+    """Return ``(gs06, ak9, ak2_loops)``.
+
+    Each AK2 loop is ``{'st02', 'code'}``. AK1 (GS06) is only the group
+    cross-check. The link itself is the AK2 transaction-set control number.
+    """
+    loops = []
+    gs06 = ''
+    ak9 = ''
     if not isinstance(payload, dict):
-        return ''
-    sets = transaction_sets(payload)
-    blobs = list(sets) + [payload]
-    keys = (
-        'transactionSetControlNumber',
-        'groupControlNumber',
-        'referenceIdentification',
-    )
-    for blob in blobs:
-        if not isinstance(blob, dict):
+        return gs06, ak9, loops
+    for transaction_set in transaction_sets(payload) or [payload]:
+        if not isinstance(transaction_set, dict):
             continue
-        for key in keys:
-            value = blob.get(key)
-            if value:
-                return str(value).strip()
-        for container_key in (
-            'transactionSetResponseHeader',
-            'functionalGroupResponseHeader',
-            'AK2_loop',
-        ):
-            found = _first_text(blob.get(container_key), keys)
-            if found:
-                return found
-    return ''
+        header = _first_dict(transaction_set.get('functionalGroupResponseHeader'))
+        trailer = _first_dict(transaction_set.get('functionalGroupResponseTrailer'))
+        gs06 = gs06 or str(header.get('groupControlNumber') or '').strip()
+        ak9 = ak9 or str(trailer.get('functionalGroupAcknowledgeCode') or '').strip()
+        ak2_values = transaction_set.get('AK2_loop') or []
+        if isinstance(ak2_values, dict):
+            ak2_values = [ak2_values]
+        if not isinstance(ak2_values, list):
+            ak2_values = []
+        for loop in ak2_values:
+            if not isinstance(loop, dict):
+                continue
+            response = _first_dict(loop.get('transactionSetResponseHeader'))
+            ack = _first_dict(loop.get('transactionSetResponseTrailer'))
+            st02 = str(response.get('transactionSetControlNumber') or '').strip()
+            code = str(ack.get('transactionSetAcknowledgmentCode') or '').strip()
+            if st02:
+                loops.append({'st02': st02, 'code': code})
+    return gs06, ak9, loops
 
 
-def _first_text(value, keys):
+def _first_dict(value):
     if isinstance(value, list):
         for item in value:
-            found = _first_text(item, keys)
-            if found:
-                return found
-        return ''
-    if not isinstance(value, dict):
-        return ''
-    for key in keys:
-        if value.get(key):
-            return str(value[key]).strip()
-    for item in value.values():
-        found = _first_text(item, keys)
-        if found:
-            return found
-    return ''
+            if isinstance(item, dict):
+                return item
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _reference_values(payload):
+    found = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key in ('referenceIdentification', 'purchaseOrderNumber', 'transactionSetControlNumber') and value:
+                    text = str(value).strip()
+                    if text and text not in found:
+                        found.append(text)
+                else:
+                    walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(payload)
+    return found
 
 
 def _storage_id(transaction):

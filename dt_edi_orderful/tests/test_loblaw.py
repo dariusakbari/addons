@@ -38,7 +38,7 @@ class TestLoblawDsd(OrderfulCase):
         self.assertTrue(self.trading.send_store_number_ref)
         self.assertEqual(self.trading.asn_structure, 'tare')
         self.assertEqual(self.trading.asn_purpose_code, 'ZZ')
-        self.assertEqual(self.trading.asn_item_date, 'both')
+        self.assertEqual(self.trading.asn_item_date, 'expiration')
         self.assertTrue(self.trading.include_tax)
         self.assertEqual(self.trading.gst_hst_number or False, False)
         self.trading.enable_855 = True
@@ -76,9 +76,15 @@ class TestLoblawDsd(OrderfulCase):
         mark = asn['HL_loop'][2]['marksAndNumbersInformation'][0]['marksAndNumbers']
         self.assertEqual(len(mark), 20)
         self.assertTrue(mark.startswith('00'))
+        self.assertFalse(asn['HL_loop'][0]['hierarchicalLevel'][0].get('hierarchicalParentIDNumber'))
+        self.assertEqual(asn['transactionTotals'][0]['numberOfLineItems'], str(len(asn['HL_loop'])))
+        self.assertEqual(asn['HL_loop'][0]['referenceInformation'][0]['referenceIdentificationQualifier'], 'BM')
+        qualifiers = [item['dateTimeQualifier'] for item in asn['HL_loop'][0]['dateTimeReference']]
+        self.assertIn('011', qualifiers)
+        self.assertIn('017', qualifiers)
         self.assertEqual(
             asn['HL_loop'][1]['referenceInformation'][0]['referenceIdentification'],
-            '0142',
+            '00142',
         )
         item = asn['HL_loop'][-1]['itemIdentification'][0]
         self.assertEqual(item['productServiceIDQualifier'], 'UK')
@@ -96,12 +102,12 @@ class TestLoblawDsd(OrderfulCase):
             ref['referenceIdentificationQualifier']: ref['referenceIdentification']
             for ref in invoice_set['referenceInformation']
         }
-        self.assertEqual(refs['IT'], '0142')
+        self.assertEqual(refs['IT'], '00142')
         self.assertEqual(refs['DP'], '14')
         self.assertEqual(refs['VR'], 'V-100')
-        tax = invoice_set['taxInformation'][0]
-        self.assertEqual(tax['relationshipCode'], 'O')
-        self.assertEqual(tax['taxIdentificationNumber'], '105411199RT0001')
+        self.assertIn('date1', invoice_set['beginningSegmentForInvoice'][0])
+        self.assertEqual(invoice_set['dateTimeReference'][0]['dateTimeQualifier'], '002')
+        self.assertNotIn('taxInformation', invoice_set)
 
     def test_lot_dates_follow_the_partner_choice(self):
         self.granola.product_tmpl_id.tracking = 'lot'
@@ -156,8 +162,14 @@ class TestLoblawDsd(OrderfulCase):
             'type': {'name': '997_FUNCTIONAL_ACKNOWLEDGMENT'},
             'message': {'transactionSets': [{
                 'transactionSetHeader': [{'transactionSetIdentifierCode': '997'}],
-                'transactionSetResponseHeader': [{
-                    'transactionSetControlNumber': '1688',
+                'AK2_loop': [{
+                    'transactionSetResponseHeader': [{
+                        'transactionSetIdentifierCode': '855',
+                        'transactionSetControlNumber': '1688',
+                    }],
+                    'transactionSetResponseTrailer': [{
+                        'transactionSetAcknowledgmentCode': 'A',
+                    }],
                 }],
             }]},
         }

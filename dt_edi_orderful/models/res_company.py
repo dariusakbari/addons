@@ -27,9 +27,43 @@ class ResCompany(models.Model):
                 "Set the GS1 company prefix on %(company)s before building an SSCC.",
                 company=self.display_name,
             ))
-        serial = self.env['ir.sequence'].next_by_code('dt.edi.sscc') or '1'
+        serial = self._dt_edi_next_sscc_serial()
         try:
             sscc = build_sscc18(self.dt_edi_sscc_extension or '0', prefix, serial)
         except ValueError as err:
             raise UserError(str(err)) from err
         return sscc_mark(sscc)
+
+    def _dt_edi_next_sscc_serial(self):
+        """Next serial from the sequence, recreating it above any SSCC already stored.
+
+        A missing sequence must not start again at 1 while marks are already in use.
+        """
+        self.ensure_one()
+        sequence = self.env['ir.sequence'].sudo().search([('code', '=', 'dt.edi.sscc')], limit=1)
+        if not sequence:
+            nxt = self._dt_edi_max_sscc_serial() + 1
+            sequence = self.env['ir.sequence'].sudo().create({
+                'name': 'EDI SSCC serial',
+                'code': 'dt.edi.sscc',
+                'padding': 1,
+                'number_next': nxt,
+                'company_id': False,
+            })
+        return sequence.next_by_id()
+
+    def _dt_edi_max_sscc_serial(self):
+        prefix = (self.dt_edi_gs1_prefix or '').strip()
+        extension = (self.dt_edi_sscc_extension or '0').strip() or '0'
+        highest = 0
+        marks = self.env['dt.edi.message'].sudo().search([('sscc_mark', '!=', False)]).mapped('sscc_mark')
+        for mark in marks:
+            digits = ''.join(character for character in (mark or '') if character.isdigit())
+            if digits.startswith('00') and len(digits) >= 20:
+                digits = digits[2:20]
+            if len(digits) != 18 or not digits.startswith(extension + prefix):
+                continue
+            serial_text = digits[1 + len(prefix):-1]
+            if serial_text.isdigit():
+                highest = max(highest, int(serial_text))
+        return highest

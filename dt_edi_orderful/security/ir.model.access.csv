@@ -8,3 +8,5 @@ access_dt_edi_partner_system,dt.edi.partner.system,model_dt_edi_partner,base.gro
 access_dt_edi_buyer_code_sales,dt.edi.buyer.code.sales,model_dt_edi_buyer_code,sales_team.group_sale_salesman,1,0,0,0
 access_dt_edi_buyer_code_manager,dt.edi.buyer.code.manager,model_dt_edi_buyer_code,group_edi_manager,1,1,1,1
 access_dt_edi_buyer_code_system,dt.edi.buyer.code.system,model_dt_edi_buyer_code,base.group_system,1,1,1,1
+access_dt_edi_loblaw_preset_manager,dt.edi.loblaw.preset.manager,model_dt_edi_loblaw_preset,group_edi_manager,1,1,1,1
+access_dt_edi_loblaw_preset_system,dt.edi.loblaw.preset.system,model_dt_edi_loblaw_preset,base.group_system,1,1,1,1

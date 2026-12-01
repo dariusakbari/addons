@@ -22,7 +22,7 @@
         <field name="arch" type="xml">
             <form>
                 <header>
-                    <button name="action_apply_loblaw_dsd" type="object" string="Apply Loblaw DSD"
+                    <button name="action_open_loblaw_preset" type="object" string="Apply Loblaw DSD"
                             groups="dt_edi_orderful.group_edi_manager"
                             confirm="Fill this partner with the published Loblaw DSD choices? You can still edit every value afterwards."/>
                     <button name="action_fetch_inbound_850" type="object" string="Fetch now"
@@ -127,6 +127,26 @@
                     </notebook>
                 </sheet>
                 <chatter/>
+            </form>
+        </field>
+    </record>
+
+    <record id="dt_edi_loblaw_preset_view_form" model="ir.ui.view">
+        <field name="name">dt.edi.loblaw.preset.form</field>
+        <field name="model">dt.edi.loblaw.preset</field>
+        <field name="arch" type="xml">
+            <form string="Apply Loblaw DSD">
+                <group>
+                    <field name="partner_id"/>
+                    <div colspan="2">
+                        This replaces the current document, product, ship-to, 856 and 810 choices.
+                        The previous values are written on the chatter. You can edit every value afterwards.
+                    </div>
+                </group>
+                <footer>
+                    <button name="action_apply" type="object" string="Apply Loblaw DSD" class="btn-primary"/>
+                    <button special="cancel" string="Cancel"/>
+                </footer>
             </form>
         </field>
     </record>

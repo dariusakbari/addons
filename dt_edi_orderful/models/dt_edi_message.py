@@ -12,8 +12,9 @@ from odoo.exceptions import AccessError, UserError
 
 from odoo.addons.dt_edi_orderful.services.client import OrderfulClient, OrderfulUncertain
 
-_LOCKED_STATES = ('sent', 'done', 'unknown')
-_ORDERFUL_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$')
+_LOCKED_STATES = ('sent', 'done', 'unknown', 'sending', 'rejected')
+_SEND_LOCK_TIMEOUT = '5s'
+_ORDERFUL_ID = re.compile(r'[A-Za-z0-9._:-]{1,64}$')
 
 _logger = logging.getLogger(__name__)
 
@@ -51,7 +52,9 @@ class DtEdiMessage(models.Model):
             ('draft', 'Draft'),
             ('ready', 'Ready'),
             ('sent', 'Sent'),
+            ('sending', 'Sending'),
             ('unknown', 'Unknown'),
+            ('rejected', 'Rejected'),
             ('received', 'Received'),
             ('error', 'Error'),
             ('done', 'Done'),
@@ -78,7 +81,29 @@ class DtEdiMessage(models.Model):
         copy=False,
         help="The document type Orderful sent, including types this connector does not import.",
     )
-    control_number = fields.Char(string="Control number", copy=False)
+    control_number = fields.Char(
+        string="ST02 control number",
+        copy=False,
+        index=True,
+        help="Transaction set control number (ST02). Unique per trading partner.",
+    )
+    group_control_number = fields.Char(
+        string="GS06 control number",
+        copy=False,
+        index=True,
+        help="Functional group control number (GS06). Unique per trading partner.",
+    )
+    sscc_mark = fields.Char(string="SSCC mark", copy=False, index=True)
+    ack_flag = fields.Selection(
+        [
+            ('accepted_errors', 'Accepted with errors'),
+            ('rejected', 'Rejected'),
+            ('ambiguous', 'Ambiguous acknowledgement'),
+        ],
+        string="997 result",
+        copy=False,
+        index=True,
+    )
     error_text = fields.Text(string="Errors", tracking=True)
     payload = fields.Text(string="Payload")
     orderful_transaction_id = fields.Char(string="Orderful transaction ID", index=True, copy=False)
@@ -110,7 +135,7 @@ class DtEdiMessage(models.Model):
 
     def write(self, vals):
         target = vals.get('state')
-        if target in ('sent', 'unknown'):
+        if target in ('sent', 'unknown', 'sending', 'rejected'):
             changing = self.filtered(lambda message: message.state != target)
             if changing:
                 raise UserError(_(
@@ -231,7 +256,7 @@ class DtEdiMessage(models.Model):
             raise UserError(_("Enter the Orderful transaction id. It cannot be empty."))
         if not _ORDERFUL_ID.fullmatch(text):
             raise UserError(_(
-                "The Orderful transaction id must be 1 to 64 letters, digits, or . _ : - and cannot contain spaces or markup."
+                "The Orderful transaction id must be 1 to 64 characters from letters, digits, or . _ : - and cannot contain spaces or markup."
             ))
         return text
 
@@ -318,9 +343,13 @@ class DtEdiMessage(models.Model):
         if self.direction != 'out':
             raise UserError(_("Only outbound documents can be sent."))
         if force:
-            if self.state not in _LOCKED_STATES:
-                raise UserError(_("Force resend is only for a sent or uncertain outbound document."))
+            if self.state == 'sending':
+                raise UserError(_("This document is already being sent."))
+            if self.state not in ('sent', 'unknown', 'done', 'rejected'):
+                raise UserError(_("Force resend is only for a sent, rejected, or uncertain outbound document."))
         else:
+            if self.state == 'sending':
+                raise UserError(_("This document is already being sent."))
             if self.state == 'unknown':
                 raise UserError(_(
                     "The previous send may have reached Orderful. Use Force resend, which is logged, instead of sending again."
@@ -361,20 +390,76 @@ class DtEdiMessage(models.Model):
             self.message_post(body=escape(note))
             return ('warning', _('Already sent'), note)
         body = self._prepare_send()
+        if not self._claim_for_send(('ready', 'error')):
+            raise UserError(_("This document is already being sent."))
         return self._post_prepared(body)
 
-    def _post_prepared(self, body):
-        """POST a body that already passed ``_prepare_send``.
+    def _claim_for_send(self, allowed_states):
+        """Atomically move the document to Sending. Only one caller wins.
 
-        The row is marked Unknown on a registry cursor before the POST. A
-        failure before the request is written becomes Error. Anything after
-        the POST has started becomes Unknown, including a bad response body.
+        The compare-and-swap runs on a registry cursor when the row is already
+        committed, so two RPC calls cannot both POST. A lock wait over five
+        seconds is a friendly error, not a traceback.
         """
         self.ensure_one()
-        self._durable_write({
-            'state': 'unknown',
+        self.env.flush_all()
+        from psycopg2.errors import LockNotAvailable
+        cr = self.env.registry.cursor()
+        try:
+            cr.execute("SET lock_timeout = '%s'" % _SEND_LOCK_TIMEOUT)
+            try:
+                cr.execute(
+                    """UPDATE dt_edi_message
+                          SET state = 'sending',
+                              error_text = %s
+                        WHERE id = %s
+                          AND state IN %s
+                    RETURNING id""",
+                    (_("A send to Orderful has started."), self.id, tuple(allowed_states)),
+                )
+            except LockNotAvailable:
+                cr.rollback()
+                raise UserError(_("This document is locked by another send. Wait a few seconds and try again."))
+            won = bool(cr.fetchone())
+            if won:
+                cr.commit()
+                self.invalidate_recordset()
+                return True
+            cr.execute("SELECT 1 FROM dt_edi_message WHERE id = %s", [self.id])
+            visible = bool(cr.fetchone())
+            cr.rollback()
+        finally:
+            cr.close()
+        if visible:
+            return False
+        return self._claim_for_send_local(allowed_states)
+
+    def _claim_for_send_local(self, allowed_states):
+        """Claim a row that exists only in this transaction."""
+        from psycopg2.errors import LockNotAvailable
+        try:
+            self.env.cr.execute(
+                "SELECT state FROM dt_edi_message WHERE id = %s FOR UPDATE NOWAIT",
+                [self.id],
+            )
+        except LockNotAvailable:
+            raise UserError(_("This document is locked by another send. Wait a few seconds and try again."))
+        row = self.env.cr.fetchone()
+        if not row or row[0] not in allowed_states:
+            return False
+        self._write_unlocked({
+            'state': 'sending',
             'error_text': _("A send to Orderful has started."),
         })
+        return True
+
+    def _post_prepared(self, body):
+        """POST a body that already passed the pre-checks and the send claim.
+
+        A failure before the request is written becomes Error. Anything after
+        the POST has started becomes Unknown.
+        """
+        self.ensure_one()
         client = OrderfulClient(self.env)
         try:
             transaction_id = client.create_transaction(body, message=self)
@@ -417,9 +502,9 @@ class DtEdiMessage(models.Model):
         for message in self:
             body = message._prepare_send(force=True)
             old = message.orderful_transaction_id or _('(none)')
+            if not message._claim_for_send(('sent', 'unknown', 'done', 'rejected')):
+                raise UserError(_("This document is already being sent."))
             message._durable_write({
-                'state': 'unknown',
-                'error_text': _("A force resend has started."),
                 'orderful_transaction_id': False,
             }, chatter=_(
                 "Force resend confirmed by %(user)s. Previous Orderful id: %(old)s. "
@@ -544,16 +629,28 @@ class DtEdiMessage(models.Model):
                 "Automatic sending is on, but Test mode is on. The document stays Ready."
             )))
             return False
-        try:
-            notice = self._send_one()
-        except Exception as err:
-            # The message was created before the send. Keep it even when the
-            # HTTP call fails, including when the caller is inside a savepoint.
-            if self.state == 'ready':
-                self._set_error(_("Automatic send failed: %s") % err)
-            elif not self.error_text:
-                self.message_post(body=escape(str(err)))
-            return False
-        if notice or self.state in ('error', 'unknown'):
-            return False
+        message_id = self.id
+        uid = self.env.uid
+        registry = self.env.registry
+        context = {
+            key: value for key, value in self.env.context.items()
+            if key != 'dt_edi_ingest_inline'
+        }
+
+        def _send_after_commit():
+            cr = registry.cursor()
+            try:
+                from odoo.api import Environment
+                env = Environment(cr, uid, context)
+                message = env['dt.edi.message'].browse(message_id)
+                if message.exists() and message.state == 'ready':
+                    message._send_one()
+                cr.commit()
+            except Exception:
+                cr.rollback()
+                _logger.exception("Automatic EDI send failed after commit for message %s", message_id)
+            finally:
+                cr.close()
+
+        self.env.cr.postcommit.add(_send_after_commit)
         return True

@@ -31,9 +31,14 @@ class TestQaReview(OrderfulCase):
         def timeout(self, method, url, headers, body):
             raise socket.timeout('timed out')
 
+        order = self._draft_order('NW-PO-TIMEOUT').with_context(dt_edi_allow_http=True)
+        order.action_confirm()
+        message = self.env['dt.edi.message'].search([
+            ('sale_order_id', '=', order.id),
+            ('document_type', '=', '855'),
+        ])
         with self._http(timeout):
-            order = self._draft_order('NW-PO-TIMEOUT').with_context(dt_edi_allow_http=True)
-            order.action_confirm()
+            message.with_context(dt_edi_allow_http=True).action_send()
         message = self.env['dt.edi.message'].search([
             ('sale_order_id', '=', order.id),
             ('document_type', '=', '855'),
@@ -83,8 +88,10 @@ class TestQaReview(OrderfulCase):
         self.assertIn('Could not reach Orderful', message.error_text)
 
         self.env['ir.config_parameter'].sudo().set_param('dt_edi_orderful.auto_send', 'True')
+        calls = []
 
         def refused_again(self, method, url, headers, body):
+            calls.append(method)
             raise urlerror.URLError(ConnectionRefusedError('connection refused'))
 
         with self._http(refused_again):
@@ -96,8 +103,9 @@ class TestQaReview(OrderfulCase):
         ])
         self.assertEqual(auto.state, 'sale')
         self.assertTrue(auto_message.exists())
-        self.assertEqual(auto_message.state, 'error')
-        self.assertIn('Could not reach Orderful', auto_message.error_text)
+        self.assertEqual(auto_message.state, 'ready')
+        self.assertFalse(calls)
+        self.assertTrue(self.env.cr.postcommit)
 
     def test_mapping_exception_keeps_the_raw_transaction(self):
         def explode(self):
