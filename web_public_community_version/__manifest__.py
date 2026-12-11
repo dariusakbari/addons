@@ -4,6 +4,8 @@
     'name': 'Public Community Version',
     'version': '19.0.1.0.0',
     'category': 'Hidden',
+    'author': 'Digitree',
+    'website': 'https://digitree.ca',
     'summary': 'Show Odoo 19 Community on public pages and anonymous RPC',
     'description': """
 Public version and error responses report Odoo 19 Community.

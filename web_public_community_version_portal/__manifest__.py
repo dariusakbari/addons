@@ -4,6 +4,8 @@
     'name': 'Public Community Version Portal',
     'version': '19.0.1.0.0',
     'category': 'Hidden',
+    'author': 'Digitree',
+    'website': 'https://digitree.ca',
     'summary': 'Remove the portal sidebar Odoo brand link',
     'license': 'LGPL-3',
     'depends': ['web_public_community_version', 'portal'],
