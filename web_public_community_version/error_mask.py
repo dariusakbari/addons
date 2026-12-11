@@ -13,14 +13,18 @@ traceback as the fault string, which includes absolute paths and the
 OS user. User-facing faults (``UserError``, ``AccessError``, ...) already
 carry a message only and are left alone.
 
-The wrappers no-op unless this module is installed in the request's
-database. ``restore`` puts the original functions back on uninstall.
+The wrappers no-op on a database where this module is not installed,
+unless the process loaded it with ``server_wide_modules`` / ``--load``.
+A request that has no database has no internal user, so the traceback
+is removed there too. ``restore`` puts the original functions back on
+uninstall.
 """
 
 import xmlrpc.client
 
 import odoo.http
 import odoo.tools
+from odoo.tools import config
 from odoo.addons.rpc.controllers import xmlrpc as xmlrpc_mod
 
 from .version_mask import (
@@ -36,13 +40,26 @@ _original_xmlrpc_str = xmlrpc_mod.xmlrpc_handle_exception_string
 _applied = False
 
 
+def _loaded_server_wide():
+    try:
+        return MODULE in (config['server_wide_modules'] or [])
+    except Exception:
+        return False
+
+
 def _module_active():
+    """Whether this request should hide server details.
+
+    No registry means no database was selected. This module is only
+    imported when a database installed it or ``--load`` listed it, and
+    in that situation there is no internal session to exempt.
+    """
     try:
         registry = request_registry()
     except Exception:
-        return False
-    if registry is None:
-        return False
+        registry = None
+    if registry is None or _loaded_server_wide():
+        return True
     return MODULE in registry._init_modules
 
 

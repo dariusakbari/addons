@@ -6,9 +6,10 @@ import xmlrpc.client
 from contextlib import contextmanager
 from unittest.mock import patch
 
+import odoo.http
 import odoo.release
 from odoo.tests import HttpCase, Transport, new_test_user, tagged
-from odoo.tools import mute_logger
+from odoo.tools import config, mute_logger, reset_cached_properties
 
 COMMUNITY_INFO = [19, 0, 0, 'final', 0, '']
 ENTERPRISE_INFO = (19, 0, 0, 'final', 0, 'e')
@@ -132,6 +133,47 @@ class TestPublicCommunityVersion(HttpCase):
                 allow_none=True,
             )
             self._assert_community_version(xmlrpc1.version())
+
+    @mute_logger('odoo.http', 'odoo.addons.rpc.controllers.jsonrpc', 'odoo.addons.web_public_community_version.controllers.version')
+    def test_nodb_version_routes_return_community(self):
+        """No selected database uses the server-wide routing map.
+
+        ``--db-filter`` matching nothing never loads installed-module
+        controllers. Listing this module in ``server_wide_modules`` puts
+        the same controllers on that map. The test rebuilds the map the
+        way ``--load=base,web,rpc,web_public_community_version`` does.
+        """
+        options = config.options.new_child({
+            'server_wide_modules': [
+                'base', 'web', 'rpc', 'web_public_community_version',
+            ],
+        })
+        with patch.object(config, 'options', options), \
+             patch('odoo.http.db_list', return_value=[]), \
+             patch('odoo.http.db_filter', return_value=[]):
+            reset_cached_properties(odoo.http.root)
+            try:
+                with self._enterprise_release():
+                    for path in ('/web/version', '/json/version'):
+                        response = self.url_open(path, allow_redirects=False)
+                        self.assertEqual(response.status_code, 200, response.text[:500])
+                        body = response.json()
+                        self._assert_community_version(body)
+                        self.assertEqual(body['version'], '19.0')
+                        self.assertEqual(list(body['version_info']), COMMUNITY_INFO)
+                        self.assertNotIn('+e', response.text)
+
+                    info = self._json('/web/webclient/version_info', {})['result']
+                    self._assert_community_version(info)
+
+                    payload = self._json('/jsonrpc', {
+                        'service': 'common',
+                        'method': 'this_method_is_not_real',
+                        'args': [],
+                    })
+                    self.assertEqual(payload['error']['data']['debug'], '')
+            finally:
+                reset_cached_properties(odoo.http.root)
 
     def test_internal_user_keeps_real_version_info(self):
         self.authenticate('admin', 'admin')
