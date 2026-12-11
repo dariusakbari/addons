@@ -24,6 +24,11 @@ Configuration file::
 
     server_wide_modules = base,web,rpc,web_public_community_version
 
+With ``--load``, anonymous version and traceback masking covers every
+database served by that process, including databases where this module
+is not installed. Logged-in internal users on those databases still
+receive the real release and their tracebacks.
+
 Proxy alternative
 -----------------
 
