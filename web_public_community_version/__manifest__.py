@@ -28,6 +28,20 @@ that do not map to a database, and return the Community JSON body
 server_serie 19.0, protocol_version 1). Also drop JSON-RPC error
 "debug" values on those hosts. A proxy does not cover /jsonrpc or
 /xmlrpc version calls unless those paths are blocked too.
+
+Uninstalling the module from a database is not a full rollback while
+it remains in --load or server_wide_modules. Anonymous version answers
+and error debug masking stay active until the module is removed from
+server_wide_modules and Odoo restarts.
+
+Full rollback, in this order:
+1. In each database, uninstall the bridge modules
+   (web_public_community_version_http, web_public_community_version_portal,
+   web_public_community_version_sale, web_public_community_version_purchase),
+   then uninstall web_public_community_version.
+2. Remove web_public_community_version from --load or server_wide_modules.
+3. Restart the Odoo instance.
+After that restart, version answers and tracebacks are stock again.
 """,
     'license': 'LGPL-3',
     'depends': ['web', 'rpc'],
