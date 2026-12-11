@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Hide the block but keep the node, so later inherits of
+         web.brand_promotion (website, website_sale) still find their xpath. -->
+    <template id="brand_promotion_no_brand" inherit_id="web.brand_promotion" name="Brand promotion removed" priority="16">
+        <xpath expr="//div[hasclass('o_brand_promotion')]" position="attributes">
+            <attribute name="t-if">False</attribute>
+        </xpath>
+    </template>
+
+    <!-- survey and other pages call this template directly, not the div above.
+         t-set nodes do not render; dropping t-out removes the sentence and the link. -->
+    <template id="brand_promotion_message_no_brand" inherit_id="web.brand_promotion_message" name="Brand promotion message removed">
+        <xpath expr="//t[@t-out]" position="replace"/>
+    </template>
+
+    <!-- Login page link is not the brand_promotion template.
+         Priority stays under website.login_layout (20), which replaces the
+         whole layout: this xpath must run while the anchor is still there. -->
+    <template id="login_layout_no_brand" inherit_id="web.login_layout" name="Login layout without brand" priority="16">
+        <xpath expr="//a[contains(@href, 'utm_medium=auth')]" position="attributes">
+            <attribute name="t-if">False</attribute>
+        </xpath>
+    </template>
+</odoo>

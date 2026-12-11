@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Portal document pages render this line beside the record, not via
+         web.brand_promotion. Keep the node so other inherits still match. -->
+    <template id="portal_record_sidebar_no_brand" inherit_id="portal.portal_record_sidebar" name="Portal sidebar without brand">
+        <xpath expr="//div[hasclass('mt-5') and hasclass('text-muted')]" position="attributes">
+            <attribute name="t-if">False</attribute>
+        </xpath>
+    </template>
+</odoo>
