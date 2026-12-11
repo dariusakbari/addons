@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <template id="purchase_portal_connect_software_no_brand" inherit_id="purchase.portal_my_purchase_order" name="Purchase portal connect modal without brand">
+        <xpath expr="//div[@id='portal_connect_software_modal']//h5[contains(., 'Not using Odoo')]/following-sibling::p[1]" position="replace">
+            <p>Use the above REST URL to get structured data of the purchase order in UBL format.</p>
+        </xpath>
+        <xpath expr="//div[@id='portal_connect_software_modal']//h5[contains(., 'Not using Odoo')]" position="replace">
+            <h5>Document link</h5>
+        </xpath>
+        <xpath expr="//div[@id='portal_connect_software_modal']//h5[contains(., 'good CRM software')]/parent::div" position="replace"/>
+    </template>
+</odoo>
